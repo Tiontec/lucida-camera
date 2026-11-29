@@ -29,9 +29,9 @@ def split_item(raw):
         return clean(m.group(1)).rstrip("：:"), clean(m.group(2))
     return "", clean(raw)
 
-def updates():
+def updates(fname):
     out = []
-    for e in load("updates.json"):
+    for e in load(fname):
         items = [split_item(x) for x in e.get("items", [])]
         group = e.get("group", "old")          # "new" = 新版本记录（默认展开）；"old" = 旧版记录 11.x（默认折叠）
         assert group in ("new", "old"), group
@@ -42,7 +42,7 @@ def swift_str(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 def gen_swift():
-    up = updates(); ab = load("about.json"); dn = load("donate.json")
+    up = updates("updates_ios.json"); ab = load("about.json"); dn = load("donate.json")
     L = []; w = L.append
     w("// 自动生成，请勿手改 —— 改 tools/content_src 下的 json 后运行 tools/gen_content.py。")
     w("import Foundation")
@@ -88,7 +88,7 @@ def jstr(s):
     return '"' + s.replace("\\", "\\\\").replace('"', '\\"').replace("\n", "\\n") + '"'
 
 def gen_java():
-    up = updates(); ab = load("about.json"); dn = load("donate.json")
+    up = updates("updates_android.json"); ab = load("about.json"); dn = load("donate.json")
     L = []; w = L.append
     w("package com.lucida.camera;")
     w("")

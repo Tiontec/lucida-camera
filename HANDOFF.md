@@ -1,7 +1,7 @@
 # 澄影重构版 —— 交接工作流（给接手的 AI）
 
 > 这份文档是交接，不是分工。接手的人接的是"整个项目的继续推进"：目标、现状、规则、流程、踩过的坑、下一步。
-> 读完这份文件再动手。当前版本：**2.7.3**（以 `project.yml` 和 `AppSupport.swift` 为准，两处必须一致）。
+> 读完这份文件再动手。当前版本：**2.7.4**（以 `project.yml` 和 `AppSupport.swift` 为准，两处必须一致）。
 
 ---
 
@@ -63,7 +63,7 @@
 | 设置 | `SettingsRegistry.swift`、`SettingsData.swift`（**生成**）、`SettingsStore.swift`、`SettingsPages.swift`、`SettingsPagesM3.swift`、`SettingsRows.swift` | 注册表由 `tools/gen_settings.py` 生成 |
 | 面板样式、颜色 | `PanelTheme.swift`（`PanelPalette`） | |
 | 灵动岛样式 | `DualIslandStyle.swift` | 只有样式和宽度，相机里排版没接 |
-| 文案（更新记录、关于、赞赏） | `ContentData.swift`（**生成**） | 由 `tools/gen_content.py` 从 `tools/content_src/*.json` 生成 |
+| 文案（更新记录、关于、赞赏） | `ContentData.swift`（**生成**） | 由 `tools/gen_content.py` 从 `tools/content_src/`（更新记录按平台：`updates_ios.json`、`updates_android.json`；关于、赞赏：`about.json`、`donate.json`） 生成 |
 | 版本号 | `AppSupport.swift`（`AppInfo`）、`project.yml` | 两处都要改 |
 | 日志 | `AppLog.swift` | 设置 → 故障报错日志 |
 
@@ -87,7 +87,7 @@
 
 ### 工具（`tools/`，两个工程包里都有一份）
 - `gen_settings.py <根目录>`：生成两端的 `SettingsData`。**改设置只改这个文件**。
-- `gen_content.py <根目录>`：生成两端的 `ContentData`。改文案改 `tools/content_src/*.json`。
+- `gen_content.py <根目录>`：生成两端的 `ContentData`。改文案改 `tools/content_src/`（更新记录按平台：`updates_ios.json`、`updates_android.json`；关于、赞赏：`about.json`、`donate.json`）。
 - `swift_lint.py Rebuild/Sources`：跨文件重复类型、同类型重名成员、selector 是否存在。
 - `swift_refs.py Rebuild/Sources`：`类型.成员` 引用是否存在。
 - `java_refs.py app/src/main/java`：Java 的括号和引用检查。
@@ -98,7 +98,7 @@
 
 ## 4. 当前状态（2.7.3）
 
-> 2.7.3：小窗默认在左边；删除录音开关和直录模式（两端）。
+> 2.7.4：版本更新页「检查更新」点击打开各自的 GitHub 库；安卓设置页界面还原到 2.7.1；更新日记 1.0.0～2.7.0 补全（两端按平台）。
 
 > 2.7.2：安卓设置页界面重做与存取优化（SettingsUi.java 重写，见 PROGRESS.md）。
 
