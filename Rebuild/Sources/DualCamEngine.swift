@@ -1,0 +1,1169 @@
+import UIKit
+import AVFoundation
+import CoreImage
+import ImageIO
+
+/// 原生双摄引擎（11.1.8 重写，11.2.0 扩展）：AVCaptureMultiCamSession 同时开前后摄像头（可选麦克风），
+/// 每一帧用 CoreImage 合成「画中画 / 上下分屏」+ 调色，同一份合成结果用来：
+///   · 预览（AVSampleBufferDisplayLayer，所见即所得：小窗圆角、边框、调色都在预览里）
+///   · 拍照（JPEG / HEIF）
+///   · 录像（AVAssetWriter，H.264 / HEVC + AAC，帧率跟随设置，最高 60）
+///   · 实况照片（环形缓存最近 1.5 秒，快门后继续收，合成 MOV 后配对存入系统相册）
+/// 规格：分辨率 720p / 1080p / 4K × 帧率 24 / 30 / 60，前后摄各自挑「系统允许同时工作」的最合适规格；
+/// 系统带宽不够时自动逐级降档并告诉界面实际用了什么。
+
+struct DualLayout {
+    enum Style { case pip, split }
+    var style: Style = .pip
+    var backIsMain = true
+    var mirrorFront = false
+    var pipX: CGFloat = 0      // 0…1：小窗在可移动范围里的水平位置（0 = 最左，默认在左边）
+    var pipY: CGFloat = 0      // 0…1：垂直位置（0 = 最上）
+    var pipW: CGFloat = 0.32   // 小窗宽度 / 画面宽度
+    var border: PipBorder = .none
+    var pipRadius: CGFloat = 0.14   // 小窗圆角 / 小窗宽度（0 = 直角，0.3 = 大圆角）
+
+    /// 画面（宽 W、高 H，左上角为原点）里的两个矩形：主画面、副画面
+    func rects(_ W: CGFloat, _ H: CGFloat) -> (main: CGRect, second: CGRect) {
+        switch style {
+        case .split:
+            return (CGRect(x: 0, y: 0, width: W, height: H / 2), CGRect(x: 0, y: H / 2, width: W, height: H / 2))
+        case .pip:
+            let w = (W * pipW).rounded(), h = (w * 4 / 3).rounded(), m = (W * 0.04).rounded()
+            let x = m + max(0, W - w - 2 * m) * pipX, y = m + max(0, H - h - 2 * m) * pipY
+            return (CGRect(x: 0, y: 0, width: W, height: H), CGRect(x: x.rounded(), y: y.rounded(), width: w, height: h))
+        }
+    }
+}
+
+enum DualError: Error {
+    case unsupported(String)
+    case failed(String)
+    var message: String {
+        switch self { case .unsupported(let s): return s; case .failed(let s): return s }
+    }
+}
+
+/// 一次生效的规格请求
+struct DualSpec: Equatable {
+    var res = 1080          // 720 / 1080 / 2160
+    var fps = 30            // 24 / 30 / 60
+    var full = false        // 片门全开
+    var ultraWide = false   // 后置用超广角镜头
+    var tele = false        // 后置用长焦镜头
+    var aspect: CGFloat = 9.0 / 16.0   // 成品画面宽 / 高（竖屏），和取景框一致；片门全开固定 3:4
+
+    var bound: Int32 { res == 720 ? 1280 : (res == 1080 ? 1920 : 4300) }
+    var label: String { (res == 2160 ? "4K" : "\(res)p") + "·\(fps)" }
+}
+
+final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegate, AVCaptureAudioDataOutputSampleBufferDelegate {
+    /// 双摄时是 AVCaptureMultiCamSession；单摄时是普通 AVCaptureSession（不需要设备支持双摄）。切换模式时重新建
+    private(set) var session: AVCaptureSession = AVCaptureSession()
+    /// 双摄开关：false = 单摄（用 layout.backIsMain 决定是后置还是前置）
+    var dual = false
+    /// 单摄模式下是否由前置摄像头出画面（= !layout.backIsMain）
+    private var singleFront: Bool { !layout.backIsMain }
+    let sessionQueue = DispatchQueue(label: "lucida.dual.session")
+    private let dataQueue = DispatchQueue(label: "lucida.dual.data", qos: .userInitiated)
+    private let audioQueue = DispatchQueue(label: "lucida.dual.audio", qos: .userInitiated)
+    /// 前置画面单独一条队列：后置那条队列在「合成 + 调色」时会被占住，前置帧排不上队就被系统当成迟到丢掉，小窗里的前置画面就卡
+    private let frontQueue = DispatchQueue(label: "lucida.dual.front", qos: .userInitiated)
+    /// 拍照合成 + 写文件单独一条队列：以前占着 dataQueue，连拍时取景帧和实况帧全被堵住，摄像头缓冲池耗尽后画面就死了
+    private let photoQueue = DispatchQueue(label: "lucida.dual.photo", qos: .userInitiated)
+    private var _photoPending = 0
+    /// 还没处理完的照片张数（连拍太快时界面据此拦住，别无限堆）
+    var photoPending: Int { lock.lock(); defer { lock.unlock() }; return _photoPending }
+    private let writeQueue = DispatchQueue(label: "lucida.dual.write", qos: .utility)
+
+    /// 预览显示层（界面把它放进取景区）
+    let previewLayer = AVSampleBufferDisplayLayer()
+
+    private(set) var backDevice: AVCaptureDevice?
+    private(set) var frontDevice: AVCaptureDevice?
+    private var backOut = AVCaptureVideoDataOutput()
+    private var frontOut = AVCaptureVideoDataOutput()
+    private var audioOut = AVCaptureAudioDataOutput()
+    private(set) var hasAudio = false
+    private var wantAudioSaved = false
+
+    /// 成品画面尺寸（竖屏，宽 × 高）
+    private(set) var canvas = CGSize(width: 1080, height: 1920)
+    private var pvSize = CGSize(width: 608, height: 1080)
+    private var liveSize = CGSize(width: 540, height: 960)
+    /// 当前实际在用的规格（可能比请求的低）
+    private(set) var spec = DualSpec()
+    private(set) var actualBackFps = 30
+    private(set) var info = ""
+    /// 这台设备能不能「超广角 + 前置」同时工作
+    private(set) var hasUltraWide = false
+    private(set) var hasTele = false
+    /// 长焦相对广角的倍数（iPhone 14 Pro = 3；用视场角算出来，取最近的 0.5）
+    private(set) var teleRatio: CGFloat = 3
+    /// 单摄后置用「虚拟多摄像头」（三摄 / 双广角 / 双摄）：镜头在系统里无缝切换，不用重配会话，变焦丝滑不转圈
+    private(set) var backVirtual = false
+    private var virtualWideAt: CGFloat = 1
+
+    // 每个摄像头各记各的变焦倍数（等效倍数：后置 1× = 广角；超广角 0.5×）
+    private(set) var backZoom: CGFloat = 1
+    private(set) var frontZoom: CGFloat = 1
+
+    // 最新一帧（数据队列写、其它线程读）
+    private let lock = NSLock()
+    private var lastBack: CVPixelBuffer?
+    private var lastFront: CVPixelBuffer?
+    private var _layout = DualLayout()
+    var layout: DualLayout {
+        get { lock.lock(); defer { lock.unlock() }; return _layout }
+        set { lock.lock(); _layout = newValue; lock.unlock() }
+    }
+
+    var gradeBack: GradeState { DualSettings.shared.gradeBack }
+    var gradeFront: GradeState { DualSettings.shared.gradeFront }
+    var liveEnabled = false
+
+    private let ci = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+    /// 照片专用上下文：4K 合成和写 JPEG / HEIF 不和取景、实况共用同一个上下文（否则连拍时实况编码会被拖慢）
+    private let ciPhoto = CIContext(options: [.cacheIntermediates: false, .workingColorSpace: NSNull()])
+    private let rgb = CGColorSpaceCreateDeviceRGB()
+
+    // 预览 / 实况缓冲池
+    private var pvPool: CVPixelBufferPool?
+    private var livePool: CVPixelBufferPool?
+    private var pvFrameN = 0
+    private var previewN = 0
+    // 小窗拖动：按设置的帧率（60 / 120）重画取景
+    private var dragOn = false, dragBusy = false           // lock 保护
+    private var dragBase: CVPixelBuffer?                     // 主画面（已调色、不含小窗），每来一帧新画面算一次，拖动中的每次重画都复用它
+    private var dragBaseN = -1, dragBaseF = -1
+    private var lastPvPTS = CMTime.zero
+    private var lastPvTime: CFTimeInterval = 0
+    private var frontSeq = 0, pvFrontSeq = 0     // 前置来了第几帧 / 取景已经画到第几帧（前置帧率比后置低时，取景跟着前置帧走，小窗才不会一顿一顿）
+    private var actualFrontFps = 30
+
+    // 录像
+    private var writer: AVAssetWriter?
+    private var vIn: AVAssetWriterInput?
+    private var aIn: AVAssetWriterInput?
+    private var adaptor: AVAssetWriterInputPixelBufferAdaptor?
+    private var wantRecord = false
+    private var recordAudio = false
+    private var recURL: URL?
+    private var started = false
+    private var startPTS = CMTime.invalid
+    private(set) var isRecording = false
+    private var failMsg: String?
+
+    // 实况：一路连续编码 + 压缩样本库（见 LiveEncoder.swift），每张实况只是库里的一个时间窗口
+    private var liveEnc: LiveEncoder?
+    private var liveLastPTS = CMTime.invalid
+
+    static var isSupported: Bool { AVCaptureMultiCamSession.isMultiCamSupported }
+
+    override init() {
+        super.init()
+        previewLayer.videoGravity = .resizeAspect
+        previewLayer.backgroundColor = UIColor.black.cgColor
+    }
+
+    // MARK: - 配置
+
+    /// 在 sessionQueue 上调用。成功返回「实际规格与请求不一致」时的说明（一致则空串）；失败抛 DualError。
+    @discardableResult
+    func configure(_ want: DualSpec, wantAudio: Bool) throws -> String {
+        wantAudioSaved = wantAudio
+        if !dual { return try configureSingle(want, wantAudio: wantAudio) }
+        guard AVCaptureMultiCamSession.isMultiCamSupported else {
+            throw DualError.unsupported("这台 iPhone 不支持前后摄像头同时工作（需要 iPhone XS / XR 及以后的机型）")
+        }
+        backVirtual = false
+        hasUltraWide = Self.lensWorksWithFront(.builtInUltraWideCamera)
+        hasTele = Self.lensWorksWithFront(.builtInTelephotoCamera)
+        if hasTele { teleRatio = Self.teleOverride() ?? Self.computeTeleRatio() }
+        if Self.uwOff() { hasUltraWide = false }
+        var w = want
+        if w.ultraWide && !hasUltraWide { w.ultraWide = false }
+        if w.tele && !hasTele { w.tele = false }
+        if w.tele { w.ultraWide = false }
+        let backType: AVCaptureDevice.DeviceType = w.tele ? .builtInTelephotoCamera : (w.ultraWide ? .builtInUltraWideCamera : .builtInWideAngleCamera)
+        guard let back = AVCaptureDevice.default(backType, for: .video, position: .back),
+              let front = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) else {
+            throw DualError.unsupported("没有找到前置或后置摄像头")
+        }
+        backDevice = back; frontDevice = front
+
+        // 降档顺序：先降帧率（60 → 30），再降分辨率（4K → 1080p → 720p）
+        var resList = [w.res]
+        for r in [2160, 1080, 720] where r < w.res { resList.append(r) }
+        var lastWhy = "系统不允许这两颗摄像头同时以可用规格工作"
+        for r in resList {
+            var fpsList = [w.fps]
+            if w.fps > 30 { fpsList.append(30) }
+            if w.fps == 30 { fpsList.append(24) }
+            for f in fpsList {
+                var s = w; s.res = r; s.fps = f
+                resetSession()
+                do {
+                    try build(back: back, front: front, spec: s, wantAudio: wantAudio)
+                    if let ms = session as? AVCaptureMultiCamSession, ms.hardwareCost <= 1.0 && ms.systemPressureCost <= 1.0 {
+                        spec = s
+                        watchPressure()
+                        backZoom = 1; frontZoom = 1
+                        if s.ultraWide { backZoom = 0.5 }
+                        if s.tele { backZoom = teleRatio }
+                        if s == w { return "" }
+                        var parts: [String] = []
+                        if s.res != w.res { parts.append("分辨率 \(w.res == 2160 ? "4K" : "\(w.res)p") → \(s.res == 2160 ? "4K" : "\(s.res)p")") }
+                        if s.fps != w.fps { parts.append("帧率 \(w.fps) → \(s.fps)") }
+                        return "两颗摄像头同时工作时，系统带宽撑不住所选规格，已自动调整：" + parts.joined(separator: "，")
+                    }
+                    lastWhy = "硬件负载过高（\(String(format: "%.2f", (session as? AVCaptureMultiCamSession)?.hardwareCost ?? 0))）"
+                } catch let e as DualError {
+                    lastWhy = e.message
+                }
+            }
+        }
+        throw DualError.unsupported(lastWhy)
+    }
+
+    /// 单摄：普通会话，一颗摄像头（后置 / 前置）。规格逐级降（帧率 → 分辨率），一般不会失败。
+    private func configureSingle(_ want: DualSpec, wantAudio: Bool) throws -> String {
+        let useFront = singleFront
+        // 先试虚拟多摄像头（后置）；任何一步不行就退回单颗物理镜头的老办法
+        if !useFront, let v = Self.virtualBackDevice() {
+            backVirtual = true
+            let consts = v.constituentDevices.map { $0.deviceType }
+            hasUltraWide = consts.contains(.builtInUltraWideCamera)
+            hasTele = consts.contains(.builtInTelephotoCamera)
+            let sw = v.virtualDeviceSwitchOverVideoZoomFactors.map { CGFloat(truncating: $0) }
+            virtualWideAt = hasUltraWide ? (sw.first ?? 2) : 1
+            if let t = Self.teleOverride() ?? Self.computeTeleRatioOptional() { teleRatio = t }
+            if Self.uwOff() { hasUltraWide = false }
+            var wv = want; wv.ultraWide = false; wv.tele = false
+            backDevice = v; frontDevice = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+            do { return try configureSingleLoop(wv, dev: v, wantAudio: wantAudio, virtual: true) }
+            catch { AppLog.warn("变焦", "虚拟多摄像头配置失败，退回单镜头：\(error)"); backVirtual = false }
+        }
+        backVirtual = false
+        let uwDev = AVCaptureDevice.default(.builtInUltraWideCamera, for: .video, position: .back)
+        hasUltraWide = uwDev != nil
+        hasTele = AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back) != nil
+        if hasTele { teleRatio = Self.teleOverride() ?? Self.computeTeleRatio() }
+        if Self.uwOff() { hasUltraWide = false }
+        var w = want
+        if (w.ultraWide && !hasUltraWide) || useFront { w.ultraWide = false }
+        if (w.tele && !hasTele) || useFront { w.tele = false }
+        if w.tele { w.ultraWide = false }
+        let backType: AVCaptureDevice.DeviceType = w.tele ? .builtInTelephotoCamera : (w.ultraWide ? .builtInUltraWideCamera : .builtInWideAngleCamera)
+        let backDev = AVCaptureDevice.default(backType, for: .video, position: .back)
+        let frontDev = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front)
+        backDevice = backDev; frontDevice = frontDev
+        guard let dev = useFront ? frontDev : backDev else { throw DualError.unsupported(useFront ? "没有找到前置摄像头" : "没有找到后置摄像头") }
+        return try configureSingleLoop(w, dev: dev, wantAudio: wantAudio, virtual: false)
+    }
+
+    private func configureSingleLoop(_ w: DualSpec, dev: AVCaptureDevice, wantAudio: Bool, virtual: Bool) throws -> String {
+        var resList = [w.res]
+        for r in [2160, 1080, 720] where r < w.res { resList.append(r) }
+        var lastWhy = "摄像头没有可用的规格"
+        for r in resList {
+            var fpsList = [w.fps]
+            if w.fps > 30 { fpsList.append(30) }
+            if w.fps >= 30 { fpsList.append(24) }
+            for f in fpsList {
+                var s = w; s.res = r; s.fps = f
+                if session is AVCaptureMultiCamSession { if session.isRunning { session.stopRunning() }; session = AVCaptureSession() }
+                resetSession()
+                do {
+                    try buildSingle(device: dev, spec: s, wantAudio: wantAudio)
+                    spec = s
+                    backZoom = 1; frontZoom = 1
+                    if s.ultraWide { backZoom = 0.5 }
+                    if s.tele { backZoom = teleRatio }
+                    if virtual { applyZoom(back: true) }          // 虚拟镜头默认是超广角视野，要先拨到 1×
+                    if s == w { return "" }
+                    var parts: [String] = []
+                    if s.res != w.res { parts.append("分辨率 \(w.res == 2160 ? "4K" : "\(w.res)p") → \(s.res == 2160 ? "4K" : "\(s.res)p")") }
+                    if s.fps != w.fps { parts.append("帧率 \(w.fps) → \(s.fps)") }
+                    return "这颗摄像头不支持所选规格，已自动调整：" + parts.joined(separator: "，")
+                } catch let e as DualError { lastWhy = e.message }
+            }
+        }
+        throw DualError.unsupported(lastWhy)
+    }
+
+    private func buildSingle(device: AVCaptureDevice, spec s: DualSpec, wantAudio: Bool) throws {
+        guard let fmt = pickFormat(device, bound: s.bound, fps: s.fps, full: s.full, multi: false) else {
+            throw DualError.unsupported("这颗摄像头没有 \(s.label) 的规格")
+        }
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+        session.sessionPreset = .inputPriority
+        let input: AVCaptureDeviceInput
+        do { input = try AVCaptureDeviceInput(device: device) } catch { throw DualError.failed("无法打开摄像头：\(error.localizedDescription)") }
+        guard session.canAddInput(input) else { throw DualError.unsupported("系统不允许添加这颗摄像头") }
+        session.addInput(input)
+        try setFormat(device, fmt, fps: s.fps)
+        actualBackFps = s.fps; actualFrontFps = s.fps
+        backOut.videoSettings = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        backOut.alwaysDiscardsLateVideoFrames = true
+        guard session.canAddOutput(backOut) else { throw DualError.failed("无法添加视频输出") }
+        session.addOutput(backOut)
+        backOut.setSampleBufferDelegate(self, queue: dataQueue)
+        if let c = backOut.connection(with: .video) {
+            c.videoOrientation = .portrait
+            if c.isVideoMirroringSupported { c.automaticallyAdjustsVideoMirroring = false; c.isVideoMirrored = false }
+        }
+        if wantAudio, let mic = AVCaptureDevice.default(for: .audio), let micIn = try? AVCaptureDeviceInput(device: mic), session.canAddInput(micIn) {
+            session.addInput(micIn)
+            if session.canAddOutput(audioOut) {
+                session.addOutput(audioOut)
+                audioOut.setSampleBufferDelegate(self, queue: audioQueue)
+                hasAudio = true
+            }
+        }
+        sizeCanvas(dim: CMVideoFormatDescriptionGetDimensions(fmt.formatDescription), spec: s)
+        info = "\(singleFront ? "前置" : "后置") \(CMVideoFormatDescriptionGetDimensions(fmt.formatDescription).width)×\(CMVideoFormatDescriptionGetDimensions(fmt.formatDescription).height)@\(s.fps)"
+    }
+
+    private static func virtualBackDevice() -> AVCaptureDevice? {
+        for t in [AVCaptureDevice.DeviceType.builtInTripleCamera, .builtInDualWideCamera, .builtInDualCamera] {
+            if let d = AVCaptureDevice.default(t, for: .video, position: .back) { return d }
+        }
+        return nil
+    }
+
+    private static func computeTeleRatioOptional() -> CGFloat? {
+        guard let w = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back),
+              let t = AVCaptureDevice.default(.builtInTelephotoCamera, for: .video, position: .back) else { return nil }
+        let fw = Double(w.activeFormat.videoFieldOfView) * .pi / 360, ft = Double(t.activeFormat.videoFieldOfView) * .pi / 360
+        guard ft > 0.01 else { return nil }
+        let r = tan(fw) / tan(ft)
+        return CGFloat(max(2, (r * 2).rounded() / 2))
+    }
+    /// 设置「长焦镜头倍数」：auto = 按视场角自动算；否则用设置的数
+    private static func teleOverride() -> CGFloat? {
+        let v = DualSettings.shared.teleScale
+        return v == "auto" ? nil : Double(v).map { CGFloat($0) }
+    }
+    /// 设置「超广角倍数」= 关闭 0.5×
+    /// 设置「超广角倍数」开启 0.6× 时，转盘最小倍数是 0.6（用超广角裁出来）
+    private static func uwMin() -> CGFloat { Double(DualSettings.shared.uwScale).map { CGFloat($0) } ?? 0.5 }
+    private static func uwOff() -> Bool { DualSettings.shared.uwScale == "off" }
+
+    private static func computeTeleRatio() -> CGFloat { computeTeleRatioOptional() ?? 3 }
+
+    private static func lensWorksWithFront(_ type: AVCaptureDevice.DeviceType) -> Bool {
+        guard let uw = AVCaptureDevice.default(type, for: .video, position: .back),
+              let fr = AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .front) else { return false }
+        let ds = AVCaptureDevice.DiscoverySession(deviceTypes: [.builtInWideAngleCamera, .builtInUltraWideCamera, .builtInTelephotoCamera],
+                                                  mediaType: .video, position: .unspecified)
+        return ds.supportedMultiCamDeviceSets.contains { $0.contains(uw) && $0.contains(fr) }
+    }
+
+    private func resetSession() {
+        if dual && !(session is AVCaptureMultiCamSession) {
+            if session.isRunning { session.stopRunning() }
+            session = AVCaptureMultiCamSession()
+        }
+        session.beginConfiguration()
+        for c in session.connections { session.removeConnection(c) }
+        for o in session.outputs { session.removeOutput(o) }
+        for i in session.inputs { session.removeInput(i) }
+        session.commitConfiguration()
+        backOut = AVCaptureVideoDataOutput(); frontOut = AVCaptureVideoDataOutput(); audioOut = AVCaptureAudioDataOutput()
+        hasAudio = false
+    }
+
+    /// 在设备所有「支持同时工作」的规格里，挑最合适的一个。
+    /// 片门全开偏好 4:3（整块传感器），否则偏好 16:9；长边不超过 bound；必须支持目标帧率。
+    private func pickFormat(_ d: AVCaptureDevice, bound: Int32, fps: Int, full: Bool, multi: Bool = true) -> AVCaptureDevice.Format? {
+        var best: AVCaptureDevice.Format?
+        var bestScore = -1
+        for f in d.formats where !multi || f.isMultiCamSupported {
+            let dim = CMVideoFormatDescriptionGetDimensions(f.formatDescription)
+            guard dim.width <= bound else { continue }
+            guard f.videoSupportedFrameRateRanges.contains(where: { $0.maxFrameRate >= Double(fps) && $0.minFrameRate <= Double(fps) }) else { continue }
+            let ar = Double(dim.width) / Double(dim.height)
+            let is169 = abs(ar - 16.0 / 9.0) < 0.02, is43 = abs(ar - 4.0 / 3.0) < 0.02
+            let pref = full ? is43 : is169
+            let score = Int(dim.width) + (pref ? 1_000_000 : 0)
+            if score > bestScore { bestScore = score; best = f }
+        }
+        return best
+    }
+
+    private func setFormat(_ d: AVCaptureDevice, _ f: AVCaptureDevice.Format, fps: Int) throws {
+        try d.lockForConfiguration()
+        defer { d.unlockForConfiguration() }
+        d.activeFormat = f
+        let t = CMTime(value: 1, timescale: CMTimeScale(fps))
+        d.activeVideoMinFrameDuration = t
+        d.activeVideoMaxFrameDuration = t
+    }
+
+    private func build(back: AVCaptureDevice, front: AVCaptureDevice, spec s: DualSpec, wantAudio: Bool) throws {
+        guard let bf = pickFormat(back, bound: s.bound, fps: s.fps, full: s.full) else {
+            throw DualError.unsupported("后置摄像头没有 \(s.label) 的「同时工作」规格")
+        }
+        // 前置：先按同样帧率找，没有就逐级降（前置往往到不了 60）
+        var ffps = s.fps
+        var ffOpt = pickFormat(front, bound: s.bound, fps: ffps, full: s.full)
+        for f in [30, 24] where ffOpt == nil && f < s.fps { ffps = f; ffOpt = pickFormat(front, bound: s.bound, fps: f, full: s.full) }
+        guard let ff = ffOpt else { throw DualError.unsupported("前置摄像头没有可用的「同时工作」规格") }
+        try setFormat(back, bf, fps: s.fps); try setFormat(front, ff, fps: ffps)
+        actualBackFps = s.fps; actualFrontFps = ffps
+
+        session.beginConfiguration()
+        defer { session.commitConfiguration() }
+
+        let backIn: AVCaptureDeviceInput, frontIn: AVCaptureDeviceInput
+        do { backIn = try AVCaptureDeviceInput(device: back); frontIn = try AVCaptureDeviceInput(device: front) }
+        catch { throw DualError.failed("无法打开摄像头：\(error.localizedDescription)") }
+        for i in [backIn, frontIn] {
+            guard session.canAddInput(i) else { throw DualError.unsupported("系统不允许同时添加这两颗摄像头") }
+            session.addInputWithNoConnections(i)
+        }
+        guard let bPort = backIn.ports(for: .video, sourceDeviceType: back.deviceType, sourceDevicePosition: back.position).first,
+              let fPort = frontIn.ports(for: .video, sourceDeviceType: front.deviceType, sourceDevicePosition: front.position).first else {
+            throw DualError.failed("找不到摄像头的视频端口")
+        }
+        let settings: [String: Any] = [kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA]
+        for (out, port) in [(backOut, bPort), (frontOut, fPort)] {
+            out.videoSettings = settings
+            out.alwaysDiscardsLateVideoFrames = true
+            guard session.canAddOutput(out) else { throw DualError.failed("无法添加视频输出") }
+            session.addOutputWithNoConnections(out)
+            out.setSampleBufferDelegate(self, queue: out === frontOut ? frontQueue : dataQueue)
+            let c = AVCaptureConnection(inputPorts: [port], output: out)
+            guard session.canAddConnection(c) else { throw DualError.failed("无法连接视频输出") }
+            session.addConnection(c)
+            c.videoOrientation = .portrait
+            if c.isVideoMirroringSupported { c.automaticallyAdjustsVideoMirroring = false; c.isVideoMirrored = false }
+        }
+        // 麦克风（可选：没有权限就只录画面）
+        if wantAudio, let mic = AVCaptureDevice.default(for: .audio), let micIn = try? AVCaptureDeviceInput(device: mic),
+           session.canAddInput(micIn) {
+            session.addInputWithNoConnections(micIn)
+            let port = micIn.ports(for: .audio, sourceDeviceType: mic.deviceType, sourceDevicePosition: back.position).first
+                ?? micIn.ports.first(where: { $0.mediaType == .audio })
+            if let port = port, session.canAddOutput(audioOut) {
+                session.addOutputWithNoConnections(audioOut)
+                audioOut.setSampleBufferDelegate(self, queue: audioQueue)
+                let ac = AVCaptureConnection(inputPorts: [port], output: audioOut)
+                if session.canAddConnection(ac) { session.addConnection(ac); hasAudio = true }
+            }
+        }
+        sizeCanvas(dim: CMVideoFormatDescriptionGetDimensions(bf.formatDescription), spec: s)
+        let dim = CMVideoFormatDescriptionGetDimensions(bf.formatDescription)
+        let fdim = CMVideoFormatDescriptionGetDimensions(ff.formatDescription)
+        info = "后置 \(dim.width)×\(dim.height)@\(s.fps)  前置 \(fdim.width)×\(fdim.height)@\(ffps)"
+    }
+
+    /// 成品尺寸：在「摄像头规格竖过来」的画面里，取出和取景框同比例的最大矩形，长边不超过档位（720→1280，1080→1920，4K→3840）
+    private func sizeCanvas(dim: CMVideoDimensions, spec s: DualSpec) {
+        let sw = CGFloat(dim.height), sh = CGFloat(dim.width)
+        let asp = s.full ? CGFloat(dim.height) / CGFloat(dim.width) : max(0.4, min(1, s.aspect))
+        var cw: CGFloat, ch: CGFloat
+        if asp <= sw / sh { ch = sh; cw = sh * asp } else { cw = sw; ch = sw / asp }
+        let cap: CGFloat = s.res == 720 ? 1280 : (s.res == 1080 ? 1920 : 3840)
+        let k = min(1, cap / max(cw, ch)); cw *= k; ch *= k
+        canvas = CGSize(width: (cw / 2).rounded() * 2, height: (ch / 2).rounded() * 2)
+        let pk = min(1, 1080 / max(canvas.width, canvas.height))
+        pvSize = CGSize(width: ((canvas.width * pk) / 2).rounded() * 2, height: ((canvas.height * pk) / 2).rounded() * 2)
+        let lk = min(1, 720 / max(canvas.width, canvas.height))
+        liveSize = CGSize(width: ((canvas.width * lk) / 2).rounded() * 2, height: ((canvas.height * lk) / 2).rounded() * 2)
+        pvPool = makePool(pvSize); livePool = makePool(liveSize)
+    }
+
+    private func makePool(_ size: CGSize) -> CVPixelBufferPool? {
+        var pool: CVPixelBufferPool?
+        let attrs: [String: Any] = [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: Int(size.width), kCVPixelBufferHeightKey as String: Int(size.height),
+            kCVPixelBufferIOSurfacePropertiesKey as String: [String: Any](),
+            kCVPixelBufferMetalCompatibilityKey as String: true
+        ]
+        CVPixelBufferPoolCreate(nil, nil, attrs as CFDictionary, &pool)
+        return pool
+    }
+
+    // MARK: - 变焦（等效倍数：后置 1× = 广角，0.5× = 超广角）
+
+    func zoomRange(back: Bool) -> (CGFloat, CGFloat) {
+        if back, backVirtual, let d = backDevice {
+            let lo = max(0.5, d.minAvailableVideoZoomFactor / virtualWideAt)
+            // 上限按设置的「变焦倍率扩充」（最低 30）。硬件到顶后的部分用软件裁剪放大（见 digitalCrop）
+            let hi = CGFloat(max(30, DualSettings.shared.zoomRange))
+            return (hasUltraWide ? max(lo, Self.uwMin()) : 1, max(1, hi))
+        }
+        if back {
+            let wide = backDevice?.deviceType == .builtInWideAngleCamera ? backDevice : AVCaptureDevice.default(.builtInWideAngleCamera, for: .video, position: .back)
+            _ = wide
+            let hi = CGFloat(max(30, DualSettings.shared.zoomRange))
+            return (hasUltraWide ? Self.uwMin() : 1, max(1, hi))
+        }
+        let hi = min(10, frontDevice?.activeFormat.videoMaxZoomFactor ?? 1)
+        return (1, max(1, hi))
+    }
+
+    func currentZoom(back: Bool) -> CGFloat { back ? backZoom : frontZoom }
+
+    /// 设置变焦。后置：等效倍数 < 1 时需要超广角镜头；镜头切换要重配会话，由 `needsLensSwitch` 判断，界面在松手时调用 `switchLens`。
+    func setZoom(back: Bool, _ ez: CGFloat) {
+        let (lo, hi) = zoomRange(back: back)
+        let v = min(hi, max(lo, ez))
+        if back { backZoom = v } else { frontZoom = v }
+        sessionQueue.async { self.applyZoom(back: back) }
+    }
+
+    private func applyZoom(back: Bool) {
+        guard let d = back ? backDevice : frontDevice else { return }
+        var vz: CGFloat
+        if back {
+            let ez = backZoom
+            if backVirtual { vz = ez * virtualWideAt }
+            else if d.deviceType == .builtInUltraWideCamera { vz = ez / 0.5 }
+            else if d.deviceType == .builtInTelephotoCamera { vz = ez / teleRatio }
+            else { vz = ez }
+        } else { vz = frontZoom }
+        let hi = min(d.activeFormat.videoMaxZoomFactor, d.maxAvailableVideoZoomFactor)
+        let want = vz
+        vz = min(hi, max(d.minAvailableVideoZoomFactor, vz))
+        // 硬件到顶后剩下的倍数，交给软件裁剪（只有后置用）
+        backDigital = (back && want > vz) ? want / max(vz, 0.01) : 1
+        do {
+            try d.lockForConfiguration()
+            d.videoZoomFactor = vz
+            d.unlockForConfiguration()
+        } catch { /* 变焦失败不影响取景 */ }
+    }
+
+    /// 硬件变焦到顶后，剩下的倍数由这里补上（后置画面中心裁剪再放大回原尺寸）。1 = 不裁剪
+    private(set) var backDigital: CGFloat = 1
+
+    private func digitalCrop(_ img: CIImage, _ f: CGFloat) -> CIImage {
+        guard f > 1.0001 else { return img }
+        let e = img.extent
+        let r = CGRect(x: e.midX - e.width / (2 * f), y: e.midY - e.height / (2 * f), width: e.width / f, height: e.height / f)
+        let t = CGAffineTransform(translationX: -r.minX, y: -r.minY)
+            .concatenating(CGAffineTransform(scaleX: f, y: f))
+            .concatenating(CGAffineTransform(translationX: e.minX, y: e.minY))
+        return img.cropped(to: r).transformed(by: t)
+    }
+
+    /// 当前后置镜头能不能表达这个倍数；不能就说明需要换镜头
+    func needsLensSwitch(forBackZoom ez: CGFloat) -> Bool {
+        guard !backVirtual else { return false }               // 虚拟镜头由系统自己无缝切
+        return lensFor(ez) != currentLens
+    }
+
+    /// 0 = 超广角，1 = 广角，2 = 长焦。留 0.03 的余量：点「1×」时弹簧停在 0.998 也算 1×（以前就是因为这个没切回主摄）
+    func lensFor(_ ez: CGFloat) -> Int {
+        if hasUltraWide && ez < 0.97 { return 0 }
+        if hasTele && ez >= teleRatio - 0.03 { return 2 }
+        return 1
+    }
+
+    private var currentLens: Int {
+        switch backDevice?.deviceType {
+        case .some(.builtInUltraWideCamera): return 0
+        case .some(.builtInTelephotoCamera): return 2
+        default: return 1
+        }
+    }
+
+    // MARK: - 重配（设置里改了规格 / 切换镜头）
+
+    /// 停掉会话 → 按新规格重配 → 重新开始。完成时回到主线程：
+    /// (说明文字, 错误)。出错时已退回原来的规格。
+    func reconfigure(_ want: DualSpec, revert: (() -> Void)? = nil, completion: @escaping (String, String?) -> Void) {
+        sessionQueue.async {
+            let old = self.spec
+            if self.session.isRunning { self.session.stopRunning() }
+            self.lock.lock(); self.lastBack = nil; self.lastFront = nil; self.lock.unlock()
+            self.dataQueue.sync { self.flushLiveJobs(); self.liveEnc?.shutdown(); self.liveEnc = nil; self.liveLastPTS = .invalid }
+            DispatchQueue.main.async { self.previewLayer.flushAndRemoveImage() }
+            let keepBack = self.backZoom, keepFront = self.frontZoom
+            do {
+                let note = try self.configure(want, wantAudio: self.wantAudioSaved)
+                self.session.startRunning()
+                // 同一颗镜头换规格时保留各自的倍数
+                if (self.spec.ultraWide == old.ultraWide && self.spec.tele == old.tele) { self.backZoom = keepBack; self.frontZoom = keepFront; self.applyZoom(back: true); self.applyZoom(back: false) }
+                else { self.applyZoom(back: true) }
+                DispatchQueue.main.async { completion(note, nil) }
+            } catch {
+                let msg = (error as? DualError)?.message ?? error.localizedDescription
+                revert?()          // 换模式（单摄 ⇄ 双摄）失败：先把模式改回去，再按原规格重配
+                _ = try? self.configure(old, wantAudio: self.wantAudioSaved)
+                self.session.startRunning()
+                DispatchQueue.main.async { completion("", msg) }
+            }
+        }
+    }
+
+    func start() { sessionQueue.async { if !self.session.isRunning { self.session.startRunning() } } }
+    func stop() { sessionQueue.async { if self.session.isRunning { self.session.stopRunning() } } }
+
+    var hasBackTorch: Bool { backDevice?.hasTorch ?? false }
+
+    /// 现在的环境暗不暗（自动闪光灯用）：自动曝光已经把感光度拉高 / 快门拖慢，说明光线不够
+    func sceneIsDark(back: Bool) -> Bool {
+        guard let d = back ? backDevice : frontDevice else { return false }
+        let s = CMTimeGetSeconds(d.exposureDuration)
+        return d.iso >= 640 || (s.isFinite && s >= 1.0 / 24.0)
+    }
+
+    func setTorch(_ on: Bool) {
+        guard let d = backDevice, d.hasTorch else { return }
+        try? d.lockForConfiguration()
+        d.torchMode = on ? .on : .off
+        d.unlockForConfiguration()
+    }
+
+    // MARK: - 对焦 / 曝光
+
+    private func dev(_ back: Bool) -> AVCaptureDevice? { back ? backDevice : frontDevice }
+
+    /// 主画面里某点（0…1，已按取景框裁切后的坐标）→ 该摄像头传感器的对焦点（横屏坐标）
+    func devicePoint(back: Bool, nx: CGFloat, ny: CGFloat, rectAspect: CGFloat) -> CGPoint {
+        var x = nx
+        if !back && layout.mirrorFront { x = 1 - x }
+        guard let d = dev(back) else { return CGPoint(x: 0.5, y: 0.5) }
+        let dim = CMVideoFormatDescriptionGetDimensions(d.activeFormat.formatDescription)
+        let sw = CGFloat(dim.height), sh = CGFloat(dim.width)          // 竖屏后的源尺寸
+        let srcA = sw / sh
+        var vw: CGFloat = 1, vh: CGFloat = 1
+        if rectAspect > srcA { vh = srcA / rectAspect } else { vw = rectAspect / srcA }
+        let sx = 0.5 + (x - 0.5) * vw, sy = 0.5 + (ny - 0.5) * vh
+        return CGPoint(x: min(1, max(0, sy)), y: min(1, max(0, 1 - sx)))
+    }
+
+    /// 对焦 + 测光到某点；lock = true 时锁定对焦和曝光
+    func focus(back: Bool, at p: CGPoint, lock: Bool) {
+        sessionQueue.async {
+            guard let d = self.dev(back) else { return }
+            do {
+                try d.lockForConfiguration()
+                if d.isFocusPointOfInterestSupported {
+                    d.focusPointOfInterest = p
+                    if d.isFocusModeSupported(lock ? .autoFocus : .continuousAutoFocus) { d.focusMode = lock ? .autoFocus : .continuousAutoFocus }
+                }
+                if d.isExposurePointOfInterestSupported {
+                    d.exposurePointOfInterest = p
+                    if d.isExposureModeSupported(lock ? .autoExpose : .continuousAutoExposure) { d.exposureMode = lock ? .autoExpose : .continuousAutoExposure }
+                }
+                d.unlockForConfiguration()
+                if lock {
+                    // 对完焦、测完光后再锁定
+                    DispatchQueue.global().asyncAfter(deadline: .now() + 0.7) {
+                        try? d.lockForConfiguration()
+                        if d.isFocusModeSupported(.locked) { d.focusMode = .locked }
+                        if d.isExposureModeSupported(.locked) { d.exposureMode = .locked }
+                        d.unlockForConfiguration()
+                    }
+                }
+            } catch {}
+        }
+    }
+
+    func resetFocus(back: Bool) {
+        sessionQueue.async {
+            guard let d = self.dev(back) else { return }
+            try? d.lockForConfiguration()
+            if d.isFocusModeSupported(.continuousAutoFocus) { d.focusMode = .continuousAutoFocus }
+            if d.isExposureModeSupported(.continuousAutoExposure) { d.exposureMode = .continuousAutoExposure }
+            d.setExposureTargetBias(0, completionHandler: nil)
+            d.unlockForConfiguration()
+        }
+    }
+
+    func biasRange(back: Bool) -> (Float, Float) {
+        guard let d = dev(back) else { return (-2, 2) }
+        return (max(-4, d.minExposureTargetBias), min(4, d.maxExposureTargetBias))
+    }
+
+    func setBias(back: Bool, _ v: Float) {
+        sessionQueue.async {
+            guard let d = self.dev(back) else { return }
+            try? d.lockForConfiguration()
+            // 曝光已锁定时，先让它重新收敛一次再自动锁回，否则曝光补偿不生效
+            if d.exposureMode == .locked, d.isExposureModeSupported(.autoExpose) { d.exposureMode = .autoExpose }
+            d.setExposureTargetBias(v, completionHandler: nil)
+            d.unlockForConfiguration()
+        }
+    }
+
+    // MARK: - 过热 / 系统压力：自动降到 30 帧，保持流畅不卡死
+
+    /// 系统压力或温度升高、已自动降帧时回调（主线程）
+    var onPressure: ((String) -> Void)?
+    private var pressureObs: [NSKeyValueObservation] = []
+    private var thermalObs: NSObjectProtocol?
+    private var throttled = false
+    /// 满帧画面运行录制（设置里的开关）：开 = 不因发烫降帧、取景每一帧都渲染；关 = 发烫自动降到 30 帧，60 帧时取景隔帧刷新
+    var fullRate = false
+
+    private func watchPressure() {
+        pressureObs.removeAll()
+        for d in [backDevice, frontDevice].compactMap({ $0 }) {
+            pressureObs.append(d.observe(\.systemPressureState, options: [.new]) { [weak self] dev, _ in
+                let lv = dev.systemPressureState.level
+                if lv == .serious || lv == .critical || lv == .shutdown { self?.throttle("系统压力升高") }
+            })
+        }
+        if thermalObs == nil {
+            thermalObs = NotificationCenter.default.addObserver(forName: ProcessInfo.thermalStateDidChangeNotification, object: nil, queue: nil) { [weak self] _ in
+                let t = ProcessInfo.processInfo.thermalState
+                if t == .serious || t == .critical { self?.throttle("手机温度升高") }
+            }
+        }
+        throttled = false
+    }
+
+    private func throttle(_ why: String) {
+        sessionQueue.async {
+            guard !self.fullRate, !self.throttled, self.actualBackFps > 30 else { return }
+            self.throttled = true
+            let t = CMTime(value: 1, timescale: 30)
+            for d in [self.backDevice, self.frontDevice].compactMap({ $0 }) {
+                try? d.lockForConfiguration()
+                if d.activeVideoMinFrameDuration < t { d.activeVideoMinFrameDuration = t }
+                if d.activeVideoMaxFrameDuration < t { d.activeVideoMaxFrameDuration = t }
+                d.unlockForConfiguration()
+            }
+            self.actualBackFps = 30
+            DispatchQueue.main.async { self.onPressure?("\(why)，已自动降到 30 帧，防止掉帧卡住") }
+        }
+    }
+
+    // MARK: - 采集回调
+
+    func captureOutput(_ output: AVCaptureOutput, didOutput sampleBuffer: CMSampleBuffer, from connection: AVCaptureConnection) {
+        if output === audioOut { appendAudio(sampleBuffer); return }
+        guard let pb = CMSampleBufferGetImageBuffer(sampleBuffer) else { return }
+        if output === frontOut {
+            lock.lock(); lastFront = pb; frontSeq &+= 1; lock.unlock()
+            return
+        }
+        guard output === backOut else { return }
+        lock.lock(); lastBack = pb; let f = lastFront; let fSeq = frontSeq; lock.unlock()
+        let pts = CMSampleBufferGetPresentationTimeStamp(sampleBuffer)
+        previewN += 1
+        // 60 帧时预览隔帧刷新，把算力留给录像。前置一般只有 30 帧：这时取景「有新的前置帧就画一次」（约 30 次/秒），
+        // 而不是机械地隔一帧画一次——两个 30 的节拍对不齐，小窗里的前置画面会时快时慢、一顿一顿的。
+        let frontDriven = actualBackFps > 35 && actualFrontFps <= 35 && !fullRate
+        let wantPv: Bool
+        if fullRate || actualBackFps <= 35 { wantPv = true }
+        else if frontDriven { wantPv = fSeq != pvFrontSeq || previewN % 4 == 0 }
+        else { wantPv = previewN % 2 == 0 }
+        if wantPv { pvFrontSeq = fSeq }
+        // 每一帧「合成 + 调色」只做一次，成品同时给 录像 / 取景 / 实况 用（以前三处各算一遍，调色一开就卡）
+        var shown: CVPixelBuffer?
+        var shownIsPreview = false
+        if wantRecord || isRecording { shown = recordFrame(pts) }
+        if wantPv {
+            if let s = shown { display(s, pts: pts) }
+            else { shown = renderPreview(back: pb, front: f, pts: pts); shownIsPreview = shown != nil }
+        }
+        if shownIsPreview, let s = shown { collectLive(from: s, pts: pts) }
+    }
+
+    // MARK: - 预览
+
+    /// 合成一帧取景画面（pvSize），送去显示，并把这张缓冲返回（实况从它缩小得到）
+    @discardableResult
+    private func renderPreview(back: CVPixelBuffer, front: CVPixelBuffer?, pts: CMTime) -> CVPixelBuffer? {
+        guard let pool = pvPool else { return nil }
+        lock.lock(); let dragging = dragOn; lock.unlock()
+        if dragging, dual, layout.style == .pip, let f = front { return renderPreviewDrag(back: back, front: f, pts: pts) }
+        var out: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
+        let img = compose(back: back, front: front, size: pvSize)
+        ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: pvSize), colorSpace: rgb)
+        display(dst, pts: pts)
+        return dst
+    }
+
+    // MARK: - 小窗拖动高帧率重绘
+
+    /// 界面开始 / 结束拖小窗时调用。拖动期间界面用 CADisplayLink 按 60 / 120 的节拍调 redrawForDrag()
+    func setPipDragging(_ on: Bool) {
+        lock.lock(); dragOn = on; lock.unlock()
+        if !on { dataQueue.async { [weak self] in self?.dragBase = nil } }
+    }
+
+    /// 显示器节拍来一次：用最新一帧摄像头画面 + 最新的小窗位置重画一次取景。
+    /// minGap：离上一次取景刷新不到这么久就不画（摄像头刚送来新画面时已经画过了）。上一次还没画完也直接跳过，不会堆积。
+    func redrawForDrag(minGap: Double) {
+        lock.lock()
+        if !dragOn || dragBusy { lock.unlock(); return }
+        dragBusy = true
+        lock.unlock()
+        dataQueue.async { [weak self] in
+            guard let self = self else { return }
+            defer { self.lock.lock(); self.dragBusy = false; self.lock.unlock() }
+            guard CACurrentMediaTime() - self.lastPvTime >= minGap else { return }
+            self.lock.lock(); let b = self.lastBack, f = self.lastFront; self.lock.unlock()
+            guard let back = b, let front = f, self.dual, self.layout.style == .pip else { return }
+            self.renderPreviewDrag(back: back, front: front, pts: self.lastPvPTS)
+        }
+    }
+
+    /// 拖动中的取景：主画面（含调色）每来一帧新画面只算一次存进 dragBase，之后每次重画只是「底图 + 小窗」，开销很小
+    @discardableResult
+    private func renderPreviewDrag(back: CVPixelBuffer, front: CVPixelBuffer, pts: CMTime) -> CVPixelBuffer? {
+        guard let pool = pvPool else { return nil }
+        lock.lock(); let fs = frontSeq; lock.unlock()
+        let okSize = dragBase.map { CVPixelBufferGetWidth($0) == Int(pvSize.width) && CVPixelBufferGetHeight($0) == Int(pvSize.height) } ?? false
+        if !okSize || dragBaseN != previewN || dragBaseF != fs {
+            var bo: CVPixelBuffer?
+            guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &bo) == kCVReturnSuccess, let nb = bo else { return nil }
+            let m = composeMain(back: back, front: front, size: pvSize)
+            ci.render(m, to: nb, bounds: CGRect(origin: .zero, size: pvSize), colorSpace: rgb)
+            dragBase = nb; dragBaseN = previewN; dragBaseF = fs
+        }
+        guard let base = dragBase else { return nil }
+        var out: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
+        let img = compose(back: back, front: front, size: pvSize, base: CIImage(cvPixelBuffer: base))
+        ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: pvSize), colorSpace: rgb)
+        display(dst, pts: pts)
+        return dst
+    }
+
+    /// 把一张已经画好的缓冲送进取景层（录像时直接用录像那一帧，不再另外合成一遍）
+    private func display(_ dst: CVPixelBuffer, pts: CMTime) {
+        var fd: CMVideoFormatDescription?
+        CMVideoFormatDescriptionCreateForImageBuffer(allocator: nil, imageBuffer: dst, formatDescriptionOut: &fd)
+        guard let fmt = fd else { return }
+        var timing = CMSampleTimingInfo(duration: .invalid, presentationTimeStamp: pts, decodeTimeStamp: .invalid)
+        var sb: CMSampleBuffer?
+        CMSampleBufferCreateReadyWithImageBuffer(allocator: nil, imageBuffer: dst, formatDescription: fmt, sampleTiming: &timing, sampleBufferOut: &sb)
+        guard let sample = sb else { return }
+        lastPvTime = CACurrentMediaTime(); if pts.isValid { lastPvPTS = pts }
+        if let arr = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: true), CFArrayGetCount(arr) > 0 {
+            let dict = unsafeBitCast(CFArrayGetValueAtIndex(arr, 0), to: CFMutableDictionary.self)
+            CFDictionarySetValue(dict, Unmanaged.passUnretained(kCMSampleAttachmentKey_DisplayImmediately).toOpaque(),
+                                 Unmanaged.passUnretained(kCFBooleanTrue).toOpaque())
+        }
+        if previewLayer.status == .failed { previewLayer.flush() }
+        previewLayer.enqueue(sample)
+        GlassRefractHub.shared.offer(dst)          // 液态玻璃的折射用（没有玻璃控件在折射时立刻返回，不花时间）
+    }
+
+    // MARK: - 合成
+
+    private var ovKey = ""
+    private var maskImg: CIImage?
+    private var ringImg: CIImage?
+
+    /// 小窗的圆角遮罩（和边框）：只生成小窗那么大的一张，再平移到位置上
+    private func overlays(_ rect: CGRect, _ size: CGSize, border: PipBorder, pipRadius: CGFloat) -> (CIImage, CIImage?) {
+        let radius = rect.width * pipRadius, lw = max(2, size.width * 0.007)
+        let key = "\(Int(rect.width))x\(Int(rect.height))r\(Int(radius))b\(border.rawValue)"
+        if key != ovKey || maskImg == nil {
+            let fmt = UIGraphicsImageRendererFormat(); fmt.scale = 1; fmt.opaque = false
+            let rs = CGSize(width: rect.width, height: rect.height)
+            let rend = UIGraphicsImageRenderer(size: rs, format: fmt)
+            let mask = rend.image { _ in
+                UIColor.white.setFill()
+                UIBezierPath(roundedRect: CGRect(origin: .zero, size: rs), cornerRadius: radius).fill()
+            }
+            maskImg = CIImage(cgImage: mask.cgImage!)
+            if border == .none { ringImg = nil } else {
+                let ring = rend.image { _ in
+                    let p = UIBezierPath(roundedRect: CGRect(origin: .zero, size: rs).insetBy(dx: lw / 2, dy: lw / 2), cornerRadius: radius - lw / 2)
+                    p.lineWidth = lw
+                    (border == .white ? UIColor(white: 1, alpha: 0.95) : UIColor(white: 0, alpha: 0.9)).setStroke()
+                    p.stroke()
+                }
+                ringImg = CIImage(cgImage: ring.cgImage!)
+            }
+            ovKey = key
+        }
+        return (maskImg!, ringImg)
+    }
+
+    /// 把 img 等比铺满 r（r 以左上角为原点），多出的部分裁掉
+    private func fill(_ img: CIImage, _ r: CGRect, _ H: CGFloat, mirror: Bool) -> CIImage {
+        var im = img
+        let e = im.extent
+        if mirror { im = im.transformed(by: CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: e.width + 2 * e.origin.x, ty: 0)) }
+        let e2 = im.extent
+        let k = max(r.width / e2.width, r.height / e2.height)
+        let sw = e2.width * k, sh = e2.height * k
+        let cy = H - r.midY
+        let moved = im.transformed(by: CGAffineTransform(scaleX: k, y: k))
+            .transformed(by: CGAffineTransform(translationX: r.midX - sw / 2 - e2.origin.x * k, y: cy - sh / 2 - e2.origin.y * k))
+        return moved.cropped(to: CGRect(x: r.minX, y: H - r.maxY, width: r.width, height: r.height))
+    }
+
+    /// 画中画的「主画面层」：主摄像头画面铺满 + 调色（不含小窗）。拖动小窗时每帧只算一次，拿去当底图
+    func composeMain(back: CVPixelBuffer, front: CVPixelBuffer, size: CGSize) -> CIImage {
+        let L = layout, W = size.width, H = size.height
+        let (mr, _) = L.rects(W, H)
+        let mainIsBack = L.backIsMain
+        let mainImg = mainIsBack ? digitalCrop(CIImage(cvPixelBuffer: back), backDigital) : CIImage(cvPixelBuffer: front)
+        let g = mainIsBack ? gradeBack : gradeFront
+        var m = fill(mainImg, mr, H, mirror: !mainIsBack && L.mirrorFront)
+        if !g.isNeutral { m = g.apply(m) }
+        let bg = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
+        return m.composited(over: bg).cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    /// base：已经算好的主画面层（只在画中画时用）；不给就从头算
+    func compose(back: CVPixelBuffer, front: CVPixelBuffer?, size: CGSize, base: CIImage? = nil) -> CIImage {
+        let L = layout, W = size.width, H = size.height
+        let bk = digitalCrop(CIImage(cvPixelBuffer: back), backDigital)
+        let ft = front.map { CIImage(cvPixelBuffer: $0) }
+        let bg = CIImage(color: .black).cropped(to: CGRect(origin: .zero, size: size))
+        var out: CIImage
+        if let f = ft {
+            let (mr, sr) = L.rects(W, H)
+            let mainIsBack = L.backIsMain
+            let mainImg = mainIsBack ? bk : f, secImg = mainIsBack ? f : bk
+            let mainMirror = !mainIsBack && L.mirrorFront, secMirror = mainIsBack && L.mirrorFront
+            let gMain = mainIsBack ? gradeBack : gradeFront, gSec = mainIsBack ? gradeFront : gradeBack
+            if let b = base, L.style == .pip {
+                out = b
+            } else {
+                var mainF = fill(mainImg, mr, H, mirror: mainMirror)
+                if !gMain.isNeutral { mainF = gMain.apply(mainF) }
+                out = mainF.composited(over: bg)
+            }
+            var sec = fill(secImg, sr, H, mirror: secMirror)
+            if !gSec.isNeutral { sec = gSec.apply(sec) }
+            switch L.style {
+            case .split:
+                out = sec.composited(over: out)
+            case .pip:
+                let (mask, ring) = overlays(sr, size, border: L.border, pipRadius: L.pipRadius)
+                let place = CGAffineTransform(translationX: sr.minX, y: H - sr.maxY)
+                let blended = sec.applyingFilter("CIBlendWithAlphaMask", parameters: [
+                    kCIInputBackgroundImageKey: out, kCIInputMaskImageKey: mask.transformed(by: place)])
+                out = ring.map { $0.transformed(by: place).composited(over: blended) } ?? blended
+            }
+        } else {
+            let isFront = !dual && !L.backIsMain
+            var one = fill(bk, CGRect(x: 0, y: 0, width: W, height: H), H, mirror: isFront && L.mirrorFront)
+            let g1 = isFront ? gradeFront : gradeBack
+            if !g1.isNeutral { one = g1.apply(one) }
+            out = one.composited(over: bg)
+        }
+        return out.cropped(to: CGRect(origin: .zero, size: size))
+    }
+
+    // MARK: - 拍照
+
+    /// 把当前一帧合成并存成 JPEG / HEIF 文件
+    func takePhoto(to url: URL, heif: Bool, completion: @escaping (Bool, String?) -> Void) {
+        // 按下快门这一刻的画面，立刻在这里取走；合成和写文件交给 photoQueue
+        lock.lock(); let b = lastBack, f = lastFront; if b != nil { _photoPending += 1 }; lock.unlock()
+        guard let back = b else { completion(false, "还没有画面"); return }
+        photoQueue.async {
+            autoreleasepool {
+            let img = self.compose(back: back, front: f, size: self.canvas)
+            do {
+                if heif {
+                    try self.ciPhoto.writeHEIFRepresentation(of: img, to: url, format: .RGBA8, colorSpace: self.rgb,
+                                                        options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.9])
+                } else {
+                    try self.ciPhoto.writeJPEGRepresentation(of: img, to: url, colorSpace: self.rgb,
+                                                        options: [CIImageRepresentationOption(rawValue: kCGImageDestinationLossyCompressionQuality as String): 0.93])
+                }
+                completion(true, nil)
+            } catch { completion(false, error.localizedDescription) }
+            self.lock.lock(); self._photoPending -= 1; let idle = self._photoPending <= 0; self.lock.unlock()
+            if idle { self.ciPhoto.clearCaches() }   // 连拍时 4K 调色的中间结果别越攒越多
+            }
+        }
+    }
+
+    // MARK: - 录像
+
+    func startRecording(to url: URL, audio: Bool) {
+        dataQueue.async {
+            self.recURL = url; self.recordAudio = audio && self.hasAudio
+            self.started = false; self.startPTS = .invalid; self.failMsg = nil
+            self.wantRecord = true
+        }
+    }
+
+    private func prepareWriter(firstPTS: CMTime) -> Bool {
+        guard let url = recURL else { return false }
+        try? FileManager.default.removeItem(at: url)
+        do {
+            let w = try AVAssetWriter(outputURL: url, fileType: .mp4)
+            let big = max(canvas.width, canvas.height) > 2600
+            let fps = actualBackFps
+            let bitrate = Int(canvas.width * canvas.height * CGFloat(fps) * (big ? 0.07 : 0.1))
+            let vs: [String: Any] = [
+                AVVideoCodecKey: big ? AVVideoCodecType.hevc : AVVideoCodecType.h264,
+                AVVideoWidthKey: Int(canvas.width), AVVideoHeightKey: Int(canvas.height),
+                AVVideoCompressionPropertiesKey: [AVVideoAverageBitRateKey: max(6_000_000, min(bitrate, 80_000_000)),
+                                                  AVVideoExpectedSourceFrameRateKey: fps]
+            ]
+            let vi = AVAssetWriterInput(mediaType: .video, outputSettings: vs)
+            vi.expectsMediaDataInRealTime = true
+            let ad = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: vi, sourcePixelBufferAttributes: [
+                kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+                kCVPixelBufferWidthKey as String: Int(canvas.width), kCVPixelBufferHeightKey as String: Int(canvas.height),
+                kCVPixelBufferMetalCompatibilityKey as String: true
+            ])
+            guard w.canAdd(vi) else { return false }
+            w.add(vi)
+            if recordAudio {
+                let aset: [String: Any] = [AVFormatIDKey: kAudioFormatMPEG4AAC, AVNumberOfChannelsKey: 1,
+                                           AVSampleRateKey: 44100, AVEncoderBitRateKey: 96000]
+                let ai = AVAssetWriterInput(mediaType: .audio, outputSettings: aset)
+                ai.expectsMediaDataInRealTime = true
+                if w.canAdd(ai) { w.add(ai); aIn = ai } else { aIn = nil }
+            } else { aIn = nil }
+            guard w.startWriting() else { failMsg = w.error?.localizedDescription; return false }
+            w.startSession(atSourceTime: firstPTS)
+            writer = w; vIn = vi; adaptor = ad; startPTS = firstPTS; started = true
+            return true
+        } catch { failMsg = error.localizedDescription; return false }
+    }
+
+    /// 合成并写入一帧录像；返回这一帧的成品缓冲（取景直接拿它显示）。这一帧没写成（写入器忙等）时返回 nil。
+    @discardableResult
+    private func recordFrame(_ pts: CMTime) -> CVPixelBuffer? {
+        if !started {
+            guard wantRecord else { return nil }
+            if !prepareWriter(firstPTS: pts) { wantRecord = false; isRecording = false; return nil }
+            isRecording = true; wantRecord = false
+        }
+        guard isRecording, let vi = vIn, let ad = adaptor, vi.isReadyForMoreMediaData, let pool = ad.pixelBufferPool else { return nil }
+        lock.lock(); let b = lastBack, f = lastFront; lock.unlock()
+        guard let back = b else { return nil }
+        var out: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return nil }
+        let img = compose(back: back, front: f, size: canvas)
+        ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: canvas), colorSpace: rgb)
+        if !ad.append(dst, withPresentationTime: pts) { failMsg = writer?.error?.localizedDescription }
+        return dst
+    }
+
+    private func appendAudio(_ sb: CMSampleBuffer) {
+        // 实况：把麦克风声音也留一份（实况打开时才留；放到数据线程上，和视频样本保持同一个顺序）
+        if liveEnabled { dataQueue.async { [weak self] in self?.liveEnc?.appendAudio(sb) } }
+        guard isRecording, started, let ai = aIn, ai.isReadyForMoreMediaData else { return }
+        if CMSampleBufferGetPresentationTimeStamp(sb) < startPTS { return }
+        ai.append(sb)
+    }
+
+    func stopRecording(completion: @escaping (URL?, String?) -> Void) {
+        dataQueue.async {
+            self.wantRecord = false
+            guard self.isRecording, let w = self.writer else {
+                self.isRecording = false; self.started = false
+                completion(nil, self.failMsg ?? "录像还没开始"); return
+            }
+            self.isRecording = false; self.started = false
+            self.vIn?.markAsFinished(); self.aIn?.markAsFinished()
+            let url = self.recURL
+            w.finishWriting {
+                self.writer = nil; self.vIn = nil; self.aIn = nil; self.adaptor = nil
+                if w.status == .completed { completion(url, nil) }
+                else { completion(nil, w.error?.localizedDescription ?? "录像写入失败") }
+            }
+        }
+    }
+
+    // MARK: - 实况照片
+
+    /// 一张还没收完的实况：窗口 = [快门前 1.5 秒, 起点 + 总时长]。同时可以有任意多张（连拍）
+    private struct LiveJob {
+        let id: UUID, enc: LiveEncoder
+        let start: CMTime, shutter: CMTime, end: CMTime
+        let total: Double
+        let done: (URL?, Double, Double, String?) -> Void   // (MOV, 静帧所在秒, 实际录到的秒数, 错误)
+    }
+    private var liveJobs: [LiveJob] = []
+    private var cachedLiveFps = 30
+
+    /// 实况开着时，持续把取景成品（合成 + 调色后、缩小到长边 720）送进那一路编码器。
+    /// 画面直接从刚画好的取景成品缩小得到，不再另外「合成 + 调色」一遍。
+    private func collectLive(from src: CVPixelBuffer, pts: CMTime) {
+        guard liveEnabled || !liveJobs.isEmpty, !isRecording, let pool = livePool else { return }
+        pvFrameN += 1
+        // 实况视频帧率：双摄固定 30；单摄按设置「实况帧率」（15 / 30 / 60）。按取景帧率隔 N 帧取一帧
+        if pvFrameN % 90 == 1 { cachedLiveFps = dual ? 30 : max(15, min(60, DualSettings.shared.sLiveFps)) }
+        let capFps = Double((actualBackFps > 30 && !fullRate) ? 30 : max(1, actualBackFps))   // 非「满帧」时取景只处理 30 帧/秒
+        let step = max(1, Int((capFps / Double(cachedLiveFps)).rounded()))
+        if pvFrameN % step != 0 { return }
+        if liveEnc == nil || liveEnc!.size != liveSize { liveEnc = LiveEncoder(size: liveSize) }
+        guard let enc = liveEnc else { return }
+        // 画面断过（录像期间 / 刚把实况打开）：旧样本接不上新画面，清掉重来
+        if liveLastPTS.isValid, CMTimeGetSeconds(CMTimeSubtract(pts, liveLastPTS)) > 0.5, liveJobs.isEmpty { enc.reset() }
+        var out: CVPixelBuffer?
+        guard CVPixelBufferPoolCreatePixelBuffer(nil, pool, &out) == kCVReturnSuccess, let dst = out else { return }
+        let img = CIImage(cvPixelBuffer: src).transformed(by: CGAffineTransform(scaleX: liveSize.width / max(1, pvSize.width), y: liveSize.height / max(1, pvSize.height)))
+        ci.render(img, to: dst, bounds: CGRect(origin: .zero, size: liveSize), colorSpace: rgb)
+        enc.encode(dst, pts: pts)
+        liveLastPTS = pts
+        // 收到点的实况收尾
+        if !liveJobs.isEmpty {
+            let fin = liveJobs.filter { CMTimeCompare(pts, $0.end) >= 0 }
+            if !fin.isEmpty {
+                let ids = Set(fin.map { $0.id })
+                liveJobs.removeAll { ids.contains($0.id) }
+                fin.forEach { finishJob($0) }
+            }
+        }
+    }
+
+    /// 在写文件的线程里：等编码器吐完 → 取窗口里的压缩样本 → 直通写成 MOV。一次只写一张，排队，不占额外编码器
+    private func finishJob(_ j: LiveJob) {
+        writeQueue.async {
+            j.enc.finish(until: j.end)
+            let clip = j.enc.clip(from: j.start, until: j.end)
+            let aclip = j.enc.audioClip(from: clip.first?.pts ?? j.start, until: j.end)
+            j.enc.release(j.id)
+            let tag = String(j.id.uuidString.prefix(4))
+            guard let first = clip.first, let last = clip.last else {
+                AppLog.error("实况", "第 \(tag)：实况缓存里没有画面（\(j.enc.diag)）"); j.done(nil, 0, 0, "实况缓存里没有画面（\(j.enc.diag)）"); return
+            }
+            // 实际时长 = 最后一帧 + 一帧 - 第一帧（按 30 帧 / 秒计）
+            let real = max(0, CMTimeGetSeconds(CMTimeSubtract(CMTimeAdd(last.pts, CMTime(value: 1, timescale: 30)), first.pts)))
+            AppLog.info("实况", "第 \(tag)：取到 \(clip.count) 帧 ≈ \(String(format: "%.2f", real)) 秒（目标 \(String(format: "%.1f", j.total)) 秒）")
+            if real < j.total - 0.4 { AppLog.warn("实况", "第 \(tag)：录短了（\(String(format: "%.2f", real)) 秒 < 目标 \(String(format: "%.1f", j.total)) 秒，\(j.enc.diag)）") }
+            let url = AppDirs.outDir.appendingPathComponent("澄影双摄_实况_\(UUID().uuidString).mov")
+            if let e = LiveEncoder.writeMOV(clip, audio: aclip, to: url) {
+                try? FileManager.default.removeItem(at: url)
+                AppLog.error("实况", "第 \(tag)：实况合成失败：\(e)（\(j.enc.diag)）"); j.done(nil, 0, 0, e)
+            } else {
+                j.done(url, max(0, CMTimeGetSeconds(CMTimeSubtract(j.shutter, first.pts))), real, nil)
+            }
+        }
+    }
+
+    /// 取景停了 / 要重配规格：把还没收完的实况按现有的画面立刻收尾
+    private func flushLiveJobs() {
+        let all = liveJobs; liveJobs.removeAll()
+        all.forEach { finishJob($0) }
+    }
+
+    /// 按下快门：登记一个窗口（快门前 1.5 秒 → 总长 totalSeconds），到点后自动合成 MOV。可以连续按任意多次。
+    /// done(MOV 文件, 静帧所在秒数, 错误)
+    func captureLive(totalSeconds: Double, done: @escaping (URL?, Double, Double, String?) -> Void) {
+        dataQueue.async {
+            guard let enc = self.liveEnc, self.liveLastPTS.isValid else { done(nil, 0, 0, "实况缓存还没准备好，请稍等一下再拍"); return }
+            let shutter = self.liveLastPTS
+            let start = CMTimeSubtract(shutter, CMTime(seconds: 1.5, preferredTimescale: 600))
+            let total = max(1.0, totalSeconds)
+            let end = CMTimeAdd(start, CMTime(seconds: total, preferredTimescale: 600))
+            let id = UUID()
+            enc.hold(id, from: start)
+            self.liveJobs.append(LiveJob(id: id, enc: enc, start: start, shutter: shutter, end: end, total: total, done: done))
+            // 保险：万一画面中途断了，到时间也要收尾，不让这一张一直挂着
+            self.dataQueue.asyncAfter(deadline: .now() + total + 4) { [weak self] in
+                guard let self = self, let i = self.liveJobs.firstIndex(where: { $0.id == id }) else { return }
+                let j = self.liveJobs.remove(at: i)
+                self.finishJob(j)
+            }
+        }
+    }
+}
