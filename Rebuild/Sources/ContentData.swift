@@ -8,6 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
+        UpdateEntry(version: "2.9.0", date: "2026-11-28", group: "new", items: [
+            UpdateItem(title: "故障报错日志：搜索", body: "页面顶部有搜索框和「搜索」按钮，输入时间、标签、内容或级别（错误 / 警告 / 信息）都能找到；多个词用空格隔开，需要同时命中。「清除」恢复全部。"),
+            UpdateItem(title: "故障报错日志：高亮与分组", body: "搜索结果里命中的文字用黄色底标出；列表按天分组，每天显示条数。"),
+            UpdateItem(title: "故障报错日志：概览与标签", body: "顶部显示共几条、错误 / 警告 / 信息各几条、当前显示几条；标签按出现次数排列，点一下只看这个标签。"),
+            UpdateItem(title: "故障报错日志：操作", body: "新增「复制当前结果」（复制你现在筛选出来的内容）；导出全部、清空保留。"),
+        ]),
         UpdateEntry(version: "2.8.0", date: "2026-11-28", group: "new", items: [
             UpdateItem(title: "灵动岛（新）", body: "设置 → 外观 → 灵动岛样式 选「iPhone 17 Pro」或「iPhone 18 Pro」后，屏幕顶部中间出现黑色胶囊，拍实况时显示进度（录制几秒、收尾中、合成保存中）。选「无」就不显示，只用左上角的计时。"),
             UpdateItem(title: "实况更快", body: "实况写文件不再等待轮询（之前每一帧最多等 4 秒）；多张实况各自收尾、各自保存，前一张慢不再挡住后一张。每张实况会记一条耗时日志（取齐画面、写文件、从快门到存入相册用了多久）。"),

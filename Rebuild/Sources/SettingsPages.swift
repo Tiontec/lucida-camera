@@ -39,6 +39,9 @@ final class SettingsPageViewController: UIViewController {
     var logObserver: NSObjectProtocol?
     /// 日志页：筛选（0 全部 / 1 警告及以上 / 2 错误）和已展开的条目
     var logFilter = 0
+    /// 日志搜索词（空格分隔，多个词都要命中）与当前选中的标签（nil = 全部标签）
+    var logQuery = ""
+    var logTag: String? = nil
     var expandedLogKeys = Set<String>()
     /// 版本更新页：旧版记录（11.x）是否展开（默认折叠）
     var versionOldExpanded = false

@@ -50,6 +50,12 @@ extension SettingsPageViewController {
         let f = DateFormatter(); f.dateFormat = "MM-dd HH:mm:ss"; return f
     }()
 
+    // MARK: - 故障报错日志（2.9.0）：搜索、标签筛选、按天分组、高亮、概览、复制结果
+
+    private static let logDayDF: DateFormatter = {
+        let f = DateFormatter(); f.dateFormat = "M月d日 EEE"; f.locale = Locale(identifier: "zh_CN"); return f
+    }()
+
     func buildLog() {
         if logObserver == nil {
             logObserver = NotificationCenter.default.addObserver(forName: AppLog.didChange, object: nil, queue: .main) { [weak self] _ in
@@ -57,8 +63,15 @@ extension SettingsPageViewController {
                 self.rebuild()
             }
         }
+        let all = AppLog.entries(.all)                                  // 旧 → 新
+        let terms = logQuery.lowercased().split(separator: " ").map { String($0) }
+        let errs = all.filter { $0.level == .error }.count
+        let warns = all.filter { $0.level == .warn }.count
+        let infos = all.count - errs - warns
+        let shownAll = all.reversed().filter { logMatches($0, terms) }   // 新 → 旧（全部匹配的）
+        let shown = Array(shownAll.prefix(200))
 
-        // 记录开关
+        // 1 记录开关
         let sw = GlassSwitch(on: AppLog.enabled)
         sw.glass = st.glass
         sw.widthAnchor.constraint(equalToConstant: 50).isActive = true
@@ -68,54 +81,172 @@ extension SettingsPageViewController {
         c1.addRow(SettingsRowView(title: "记录日志", sub: "关闭后不再记录新的日志；已经记下的保留", accessory: sw, interactiveAccessory: true))
         m3Add(c1)
 
-        // 筛选
+        // 2 搜索：输入框 + 搜索 + 清除
+        let field = UITextField()
+        field.text = logQuery
+        field.placeholder = "搜索：时间、标签、内容、错误…（多个词用空格）"
+        field.font = .systemFont(ofSize: 15)
+        field.textColor = PanelPalette.text
+        field.tintColor = dualYellow
+        field.clearButtonMode = .whileEditing
+        field.returnKeyType = .search
+        field.autocorrectionType = .no
+        field.autocapitalizationType = .none
+        field.heightAnchor.constraint(greaterThanOrEqualToConstant: 40).isActive = true
+        field.addAction(UIAction { [weak self] _ in
+            self?.logQuery = (field.text ?? "").trimmingCharacters(in: .whitespaces)
+            field.resignFirstResponder(); self?.rebuild()
+        }, for: .editingDidEndOnExit)
+        let go = UIButton(type: .system)
+        go.setTitle("搜索", for: .normal)
+        go.setTitleColor(dualYellow, for: .normal)
+        go.titleLabel?.font = .systemFont(ofSize: 15, weight: .semibold)
+        go.addAction(UIAction { [weak self] _ in
+            self?.logQuery = (field.text ?? "").trimmingCharacters(in: .whitespaces)
+            field.resignFirstResponder(); self?.rebuild()
+        }, for: .touchUpInside)
+        let clr = UIButton(type: .system)
+        clr.setTitle("清除", for: .normal)
+        clr.setTitleColor(PanelPalette.sub, for: .normal)
+        clr.titleLabel?.font = .systemFont(ofSize: 14)
+        clr.addAction(UIAction { [weak self] _ in self?.logQuery = ""; self?.rebuild() }, for: .touchUpInside)
+        let srow = UIStackView(arrangedSubviews: [field, go, clr])
+        srow.axis = .horizontal; srow.spacing = 10; srow.alignment = .center
+        let sbox = UIView()
+        srow.translatesAutoresizingMaskIntoConstraints = false
+        sbox.addSubview(srow)
+        NSLayoutConstraint.activate([
+            srow.topAnchor.constraint(equalTo: sbox.topAnchor, constant: 8), srow.bottomAnchor.constraint(equalTo: sbox.bottomAnchor, constant: -8),
+            srow.leadingAnchor.constraint(equalTo: sbox.leadingAnchor, constant: 16), srow.trailingAnchor.constraint(equalTo: sbox.trailingAnchor, constant: -12)])
+        let c2 = m3Card()
+        c2.addRow(sbox)
+        m3Add(c2, after: 6)
+
+        // 3 概览
+        let c3 = m3Card()
+        c3.addRow(SettingsRowView(title: "共 \(all.count) 条记录", sub: "错误 \(errs) · 警告 \(warns) · 信息 \(infos)", value: "显示 \(shownAll.count) 条"))
+        m3Add(c3, after: 14)
+
+        // 4 标签：点一下只看这个标签，再点取消
+        var tagCount: [String: Int] = [:]
+        for e in all { tagCount[e.tag, default: 0] += 1 }
+        let topTags = tagCount.sorted { $0.value > $1.value }.prefix(12)
+        if !topTags.isEmpty {
+            m3Add(SettingsText.subhead("标签（点一下只看这个标签）"), after: 6)
+            let strip = UIStackView()
+            strip.axis = .horizontal; strip.spacing = 8
+            for (tag, n) in topTags {
+                let on = (logTag == tag)
+                let b = UIButton(type: .system)
+                b.setTitle("\(tag)  \(n)", for: .normal)
+                b.setTitleColor(on ? .black : PanelPalette.text, for: .normal)
+                b.backgroundColor = on ? dualYellow : PanelPalette.hover
+                b.layer.cornerRadius = 14; b.layer.cornerCurve = .continuous
+                b.titleLabel?.font = .systemFont(ofSize: 13, weight: .medium)
+                b.contentEdgeInsets = UIEdgeInsets(top: 6, left: 12, bottom: 6, right: 12)
+                b.addAction(UIAction { [weak self] _ in
+                    self?.logTag = (self?.logTag == tag) ? nil : tag
+                    self?.rebuild()
+                }, for: .touchUpInside)
+                strip.addArrangedSubview(b)
+            }
+            let sc = UIScrollView()
+            sc.showsHorizontalScrollIndicator = false
+            strip.translatesAutoresizingMaskIntoConstraints = false
+            sc.addSubview(strip)
+            NSLayoutConstraint.activate([
+                strip.leadingAnchor.constraint(equalTo: sc.contentLayoutGuide.leadingAnchor, constant: 16),
+                strip.trailingAnchor.constraint(equalTo: sc.contentLayoutGuide.trailingAnchor, constant: -16),
+                strip.topAnchor.constraint(equalTo: sc.contentLayoutGuide.topAnchor),
+                strip.bottomAnchor.constraint(equalTo: sc.contentLayoutGuide.bottomAnchor),
+                strip.heightAnchor.constraint(equalTo: sc.frameLayoutGuide.heightAnchor)])
+            sc.heightAnchor.constraint(equalToConstant: 40).isActive = true
+            m3Add(sc, after: 14)
+        }
+
+        // 5 级别
         let seg = GlassSegmented(items: ["全部", "警告及以上", "错误"], selected: logFilter)
         seg.glass = st.glass
         seg.heightAnchor.constraint(equalToConstant: 38).isActive = true
-        seg.onChange = { [weak self] i in
-            DispatchQueue.main.async { self?.logFilter = i; self?.rebuild() }
-        }
-        let c2 = m3Card()
-        c2.addRow(SettingsControlRow(title: "显示", sub: "", control: seg))
-        m3Add(c2, after: 8)
+        seg.onChange = { [weak self] i in DispatchQueue.main.async { self?.logFilter = i; self?.rebuild() } }
+        let c5 = m3Card()
+        c5.addRow(SettingsControlRow(title: "级别", sub: "", control: seg))
+        m3Add(c5, after: 14)
 
-        // 列表（最新的在前，最多显示 120 条）
-        let all = AppLog.entries(.all).reversed()
-        let filtered = all.filter { e in
-            switch logFilter {
-            case 1: return e.level != .info
-            case 2: return e.level == .error
-            default: return true
-            }
-        }
-        if filtered.isEmpty {
-            m3Add(SettingsText.note("还没有记录。出现问题时会自动记在这里。"), after: 18)
+        // 6 列表：按天分组，新的在上；没有结果时给提示
+        if shown.isEmpty {
+            let msg = terms.isEmpty ? "还没有记录。出现问题时会自动记在这里。"
+                                    : "没有找到包含「\(logQuery)」的记录。\n试试换个词，或者清掉标签 / 级别的筛选。"
+            m3Add(SettingsText.note(msg), after: 18)
         } else {
-            let shown = Array(filtered.prefix(120))
-            let c3 = m3Card()
-            for e in shown { c3.addRow(logRow(e)) }
-            m3Add(c3, after: 6)
-            if filtered.count > shown.count {
-                m3Add(SettingsText.note("共 \(filtered.count) 条，这里只显示最近 \(shown.count) 条；导出可以看全部。"), after: 18)
-            } else {
-                spaceAfterLast(18)
+            var days: [(String, [LogEntry])] = []
+            for e in shown {
+                let day = SettingsPageViewController.logDayDF.string(from: Date(timeIntervalSince1970: e.time))
+                if let last = days.last, last.0 == day { days[days.count - 1].1.append(e) } else { days.append((day, [e])) }
+            }
+            for (day, list) in days {
+                m3Add(SettingsText.subhead("\(day) · \(list.count) 条"), after: 6)
+                let card = m3Card()
+                for e in list { card.addRow(logRow(e, terms: terms)) }
+                m3Add(card, after: 14)
+            }
+            if shownAll.count > shown.count {
+                m3Add(SettingsText.note("共 \(shownAll.count) 条匹配，这里只显示最近 \(shown.count) 条；导出可以看全部。"), after: 14)
             }
         }
 
-        // 操作
-        let c4 = m3Card()
-        c4.addRow(tapRow("导出全部日志", sub: "导出为文本，可以发给开发者排查问题", accessory: chevron()) { [weak self] in
+        // 7 操作
+        let c7 = m3Card()
+        c7.addRow(tapRow("复制当前结果", sub: "把现在筛选出来的记录复制到剪贴板（纯文本）", accessory: chevron()) { [weak self] in
+            let text = shownAll.map { self?.logLine($0) ?? "" }.joined(separator: "\n")
+            UIPasteboard.general.string = text
+            self?.showToast("已复制 \(shownAll.count) 条")
+        })
+        c7.addRow(tapRow("导出全部日志", sub: "导出为文本，可以发给开发者排查问题", accessory: chevron()) { [weak self] in
             self?.exportLog()
         })
         let clear = SettingsRowView(title: "清空日志", sub: "只清空记录，不影响设置", accessory: nil)
         clear.titleColor = PanelPalette.danger
         clear.restyle()
         clear.onTap = { [weak self] in self?.confirmClearLog() }
-        c4.addRow(clear)
-        m3Add(c4, after: 18)
+        c7.addRow(clear)
+        m3Add(c7, after: 18)
     }
 
-    private func logRow(_ e: LogEntry) -> UIView {
+    /// 这一条记录是否符合当前的搜索词、标签、级别（多个词都要命中）
+    private func logMatches(_ e: LogEntry, _ terms: [String]) -> Bool {
+        if logFilter == 1 && e.level == .info { return false }
+        if logFilter == 2 && e.level != .error { return false }
+        if let tg = logTag, e.tag != tg { return false }
+        if terms.isEmpty { return true }
+        let when = SettingsPageViewController.logDF.string(from: Date(timeIntervalSince1970: e.time))
+        let hay = (when + " " + e.tag + " " + e.msg + " " + e.level.title + (e.prev ? " 上次运行 启动" : "")).lowercased()
+        return terms.allSatisfy { hay.contains($0) }
+    }
+
+    /// 复制 / 导出用的一行文字
+    private func logLine(_ e: LogEntry) -> String {
+        let when = SettingsPageViewController.logDF.string(from: Date(timeIntervalSince1970: e.time))
+        return "\(when) \(e.level.title) \(e.tag)：\(e.msg)"
+    }
+
+    /// 把搜索词在文字里标成黄色底
+    private func highlight(_ text: String, _ terms: [String]) -> NSAttributedString {
+        let s = NSMutableAttributedString(string: text)
+        let ns = text.lowercased() as NSString
+        for t in terms where !t.isEmpty {
+            var loc = 0
+            while loc < ns.length {
+                let r = ns.range(of: t, options: [], range: NSRange(location: loc, length: ns.length - loc))
+                if r.location == NSNotFound { break }
+                s.addAttribute(.backgroundColor, value: dualYellow.withAlphaComponent(0.38), range: r)
+                loc = r.location + max(1, r.length)
+            }
+        }
+        return s
+    }
+
+    private func logRow(_ e: LogEntry, terms: [String]) -> UIView {
         let key = "\(e.time)|\(e.tag)|\(e.msg.prefix(40))"
         let expanded = expandedLogKeys.contains(key)
         let levelColor: UIColor = {
@@ -134,14 +265,17 @@ extension SettingsPageViewController {
         let shownMsg = expanded ? e.msg : SettingsPageViewController.collapse(e.msg)
         let row = SettingsRowView(title: title, sub: shownMsg, accessory: levelL)
         row.titleL.font = .monospacedDigitSystemFont(ofSize: 13, weight: .regular)
+        if !terms.isEmpty {
+            row.titleL.attributedText = highlight(title, terms)
+            row.subL.attributedText = highlight(shownMsg, terms)
+        }
         row.accessibilityValue = e.msg                       // 长按复制时取完整内容
         row.onTap = { [weak self] in
             guard let self = self else { return }
             if self.expandedLogKeys.contains(key) { self.expandedLogKeys.remove(key) } else { self.expandedLogKeys.insert(key) }
             self.rebuild()
         }
-        let press = UILongPressGestureRecognizer(target: self, action: #selector(logLongPress(_:)))
-        row.addGestureRecognizer(press)
+        row.addGestureRecognizer(UILongPressGestureRecognizer(target: self, action: #selector(logLongPress(_:))))
         return row
     }
 
