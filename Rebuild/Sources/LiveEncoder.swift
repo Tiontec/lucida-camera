@@ -212,44 +212,71 @@ final class LiveEncoder {
             guard w.startWriting() else { return w.error?.localizedDescription ?? "无法写入" }
             w.startSession(atSourceTime: .zero)
             let base = first.pts
-            var lastEnd = CMTime.zero
+            let lastEnd = CMTimeAdd(CMTimeSubtract(clip[clip.count - 1].pts, base), CMTime(value: 1, timescale: 30))
+            // 视频样本的时间戳（先算好，推送时只是 append）
+            var vOut: [CMSampleBuffer] = []
+            vOut.reserveCapacity(clip.count)
             for s in clip {
-                var n = 0
-                while !vi.isReadyForMoreMediaData && n < 2000 { usleep(2000); n += 1 }
-                guard vi.isReadyForMoreMediaData else { break }
                 let t = CMTimeSubtract(s.pts, base)
                 var timing = CMSampleTimingInfo(duration: CMTime(value: 1, timescale: 30), presentationTimeStamp: t, decodeTimeStamp: t)
                 var out: CMSampleBuffer?
-                guard CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: s.sb, sampleTimingEntryCount: 1,
-                                                            sampleTimingArray: &timing, sampleBufferOut: &out) == noErr, let o = out else { continue }
-                if !vi.append(o) { AppLog.warn("实况", "视频样本写入中断：\(w.error?.localizedDescription ?? "未知")"); break }
-                lastEnd = CMTimeAdd(t, timing.duration)
+                if CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: s.sb, sampleTimingEntryCount: 1,
+                                                         sampleTimingArray: &timing, sampleBufferOut: &out) == noErr, let o = out {
+                    vOut.append(o)
+                }
             }
-            vi.markAsFinished()
-            if let ai = ai {
+            // 声音的时间戳（比视频起点早的贴到 0；超过视频结尾的丢掉）
+            var aOut: [CMSampleBuffer] = []
+            if ai != nil {
                 for a in audio {
                     let p = CMSampleBufferGetPresentationTimeStamp(a)
                     var t = CMTimeSubtract(p, base)
-                    if CMTimeCompare(t, .zero) < 0 { t = .zero }             // 比视频起点早一点的那一小段：贴到 0
+                    if CMTimeCompare(t, .zero) < 0 { t = .zero }
                     if CMTimeCompare(t, lastEnd) > 0 { break }
-                    var n = 0
-                    while !ai.isReadyForMoreMediaData && n < 2000 { usleep(2000); n += 1 }
-                    guard ai.isReadyForMoreMediaData else { break }
                     var timing = CMSampleTimingInfo()
                     guard CMSampleBufferGetSampleTimingInfo(a, at: 0, timingInfoOut: &timing) == noErr else { continue }
                     timing.presentationTimeStamp = t; timing.decodeTimeStamp = .invalid
                     var out: CMSampleBuffer?
-                    guard CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: a, sampleTimingEntryCount: 1,
-                                                                sampleTimingArray: &timing, sampleBufferOut: &out) == noErr, let o = out else { continue }
-                    if !ai.append(o) { break }
+                    if CMSampleBufferCreateCopyWithNewTiming(allocator: nil, sampleBuffer: a, sampleTimingEntryCount: 1,
+                                                             sampleTimingArray: &timing, sampleBufferOut: &out) == noErr, let o = out {
+                        aOut.append(o)
+                    }
                 }
-                ai.markAsFinished()
             }
-            w.endSession(atSourceTime: lastEnd)
-            let sem = DispatchSemaphore(value: 0)
-            w.finishWriting { sem.signal() }
-            sem.wait()
-            return w.status == .completed ? nil : (w.error?.localizedDescription ?? "实况合成失败")
-        } catch { return error.localizedDescription }
+            // 按 writer 的节奏推送（requestMediaDataWhenReady），不再用 usleep 轮询
+            let group = DispatchGroup()
+            let qv = DispatchQueue(label: "lucida.livewrite.v")
+            var vi_i = 0
+            group.enter()
+            vi.requestMediaDataWhenReady(on: qv) {
+                while vi.isReadyForMoreMediaData {
+                    if vi_i >= vOut.count { vi.markAsFinished(); group.leave(); return }
+                    if !vi.append(vOut[vi_i]) {
+                        AppLog.warn("实况", "视频样本写入中断：\(w.error?.localizedDescription ?? "未知")")
+                        vi.markAsFinished(); group.leave(); return
+                    }
+                    vi_i += 1
+                }
+            }
+            if let ai = ai {
+                let qa = DispatchQueue(label: "lucida.livewrite.a")
+                var ai_i = 0
+                group.enter()
+                ai.requestMediaDataWhenReady(on: qa) {
+                    while ai.isReadyForMoreMediaData {
+                        if ai_i >= aOut.count { ai.markAsFinished(); group.leave(); return }
+                        if !ai.append(aOut[ai_i]) { ai.markAsFinished(); group.leave(); return }
+                        ai_i += 1
+                    }
+                }
+            }
+            if group.wait(timeout: .now() + 30) == .timedOut { w.cancelWriting(); return "写入超时" }
+            let fin = DispatchSemaphore(value: 0)
+            w.finishWriting { fin.signal() }
+            _ = fin.wait(timeout: .now() + 20)
+            return w.status == .completed ? nil : (w.error?.localizedDescription ?? "写入失败")
+        } catch {
+            return error.localizedDescription
+        }
     }
 }

@@ -75,6 +75,8 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
     /// 还没处理完的照片张数（连拍太快时界面据此拦住，别无限堆）
     var photoPending: Int { lock.lock(); defer { lock.unlock() }; return _photoPending }
     private let writeQueue = DispatchQueue(label: "lucida.dual.write", qos: .utility)
+    /// 实况收尾用的并行队列：每张实况各自收尾、写文件，前一张慢不挡后一张
+    private let liveWriteQ = DispatchQueue(label: "lucida.dual.livewrite", qos: .utility, attributes: .concurrent)
 
     /// 预览显示层（界面把它放进取景区）
     let previewLayer = AVSampleBufferDisplayLayer()
@@ -1079,6 +1081,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
         let id: UUID, enc: LiveEncoder
         let start: CMTime, shutter: CMTime, end: CMTime
         let total: Double
+        let t0: Date                                   // 快门时间（算耗时用）
         let done: (URL?, Double, Double, String?) -> Void   // (MOV, 静帧所在秒, 实际录到的秒数, 错误)
     }
     private var liveJobs: [LiveJob] = []
@@ -1117,8 +1120,9 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
 
     /// 在写文件的线程里：等编码器吐完 → 取窗口里的压缩样本 → 直通写成 MOV。一次只写一张，排队，不占额外编码器
     private func finishJob(_ j: LiveJob) {
-        writeQueue.async {
+        liveWriteQ.async {
             j.enc.finish(until: j.end)
+            let waited = Date().timeIntervalSince(j.t0)
             let clip = j.enc.clip(from: j.start, until: j.end)
             let aclip = j.enc.audioClip(from: clip.first?.pts ?? j.start, until: j.end)
             j.enc.release(j.id)
@@ -1131,7 +1135,10 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             AppLog.info("实况", "第 \(tag)：取到 \(clip.count) 帧 ≈ \(String(format: "%.2f", real)) 秒（目标 \(String(format: "%.1f", j.total)) 秒）")
             if real < j.total - 0.4 { AppLog.warn("实况", "第 \(tag)：录短了（\(String(format: "%.2f", real)) 秒 < 目标 \(String(format: "%.1f", j.total)) 秒，\(j.enc.diag)）") }
             let url = AppDirs.outDir.appendingPathComponent("澄影双摄_实况_\(UUID().uuidString).mov")
-            if let e = LiveEncoder.writeMOV(clip, audio: aclip, to: url) {
+            let w0 = Date()
+            let werr = LiveEncoder.writeMOV(clip, audio: aclip, to: url)
+            AppLog.info("实况", "第 \(tag)：快门后 \(String(format: "%.1f", waited)) 秒取齐画面，写文件用 \(String(format: "%.2f", Date().timeIntervalSince(w0))) 秒")
+            if let e = werr {
                 try? FileManager.default.removeItem(at: url)
                 AppLog.error("实况", "第 \(tag)：实况合成失败：\(e)（\(j.enc.diag)）"); j.done(nil, 0, 0, e)
             } else {
@@ -1157,7 +1164,7 @@ final class DualCamEngine: NSObject, AVCaptureVideoDataOutputSampleBufferDelegat
             let end = CMTimeAdd(start, CMTime(seconds: total, preferredTimescale: 600))
             let id = UUID()
             enc.hold(id, from: start)
-            self.liveJobs.append(LiveJob(id: id, enc: enc, start: start, shutter: shutter, end: end, total: total, done: done))
+            self.liveJobs.append(LiveJob(id: id, enc: enc, start: start, shutter: shutter, end: end, total: total, t0: Date(), done: done))
             // 保险：万一画面中途断了，到时间也要收尾，不让这一张一直挂着
             self.dataQueue.asyncAfter(deadline: .now() + total + 4) { [weak self] in
                 guard let self = self, let i = self.liveJobs.firstIndex(where: { $0.id == id }) else { return }

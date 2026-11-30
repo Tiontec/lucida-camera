@@ -67,6 +67,10 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     private var liveTasks: [LiveTask] = []
     private var liveSeq = 0
     private let liveStack = UIStackView()
+    /// 灵动岛：屏幕顶部中间，拍实况时显示进度（选「无」时不显示）
+    private let islandView = UIView()
+    private let islandLabel = UILabel()
+    private var islandWidthC: NSLayoutConstraint?
     private var liveTick: Timer?
     private var liveHideToken = 0
     private let focusBox = FocusIndicator()
@@ -122,6 +126,26 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             zoomMini.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 96),
             zoomMini.widthAnchor.constraint(equalToConstant: 84),
             zoomMini.heightAnchor.constraint(equalToConstant: 56)])
+        islandView.backgroundColor = .black
+        islandView.layer.cornerRadius = 18.5; islandView.layer.cornerCurve = .continuous
+        islandView.isHidden = true
+        islandView.isUserInteractionEnabled = false
+        islandView.translatesAutoresizingMaskIntoConstraints = false
+        islandLabel.font = .monospacedDigitSystemFont(ofSize: 12, weight: .semibold)
+        islandLabel.textColor = .white; islandLabel.textAlignment = .center
+        islandLabel.translatesAutoresizingMaskIntoConstraints = false
+        islandView.addSubview(islandLabel)
+        view.addSubview(islandView)
+        let iw = islandView.widthAnchor.constraint(equalToConstant: 126)
+        islandWidthC = iw
+        NSLayoutConstraint.activate([
+            islandView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
+            islandView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            islandView.heightAnchor.constraint(equalToConstant: 37), iw,
+            islandLabel.centerXAnchor.constraint(equalTo: islandView.centerXAnchor),
+            islandLabel.centerYAnchor.constraint(equalTo: islandView.centerYAnchor),
+            islandLabel.leadingAnchor.constraint(greaterThanOrEqualTo: islandView.leadingAnchor, constant: 10),
+            islandLabel.trailingAnchor.constraint(lessThanOrEqualTo: islandView.trailingAnchor, constant: -10)])
         mode = startMode
         engine.dual = st.dualOn && DualCamEngine.isSupported
         engine.layout.backIsMain = engine.dual ? st.backIsMain : !st.singleFront
@@ -685,6 +709,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.engine.fullRate = self.st.fullRate
             self.applySkin(); self.applyGlass(); self.syncSpecPill(); self.syncButtons(); self.syncOverlays()
             self.syncZoomRange(resetTo: nil)          // 变焦倍率扩充改了，变焦条马上跟上
+            self.updateIsland()                       // 灵动岛样式改了，马上生效
             if recfg { self.view.setNeedsLayout(); self.view.layoutIfNeeded(); self.applySpec() }
         }
         v.modalPresentationStyle = .pageSheet
@@ -1012,6 +1037,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
         t.phase = 1; refreshLiveRows()
         LivePhotoSaver.saveWithID(photo: t.photo, video: mov, duration: t.actualDur > 0 ? t.actualDur : t.total, still: t.stillAt) { [weak self] ok, msg, id in
+            AppLog.info("实况", "第 \(t.n)：从快门到\(ok ? "存入相册" : "失败")共 \(String(format: "%.1f", Date().timeIntervalSince(t.t0))) 秒")
             guard let self = self else { return }
             self.saving -= 1
             self.items.append(Item(kind: "photo", url: t.photo, saved: ok))
@@ -1033,6 +1059,23 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         refreshLiveRows()
         if liveTick == nil {
             liveTick = Timer.scheduledTimer(withTimeInterval: 0.1, repeats: true) { [weak self] _ in self?.refreshLiveRows() }
+        }
+    }
+
+    /// 灵动岛：按最新一张实况的状态显示文字；选「无」或没有实况在进行时隐藏
+    private func updateIsland() {
+        let style = dualIslandStyle
+        guard style != .none, liveTimerOn, let t = liveTasks.last(where: { $0.phase < 2 }) else {
+            islandView.isHidden = true
+            return
+        }
+        islandWidthC?.constant = dualIslandWidth(style)
+        islandView.isHidden = false
+        if t.phase == 0 {
+            let e = min(t.total, min(1.5, t.total / 2) + Date().timeIntervalSince(t.t0))
+            islandLabel.text = e >= t.total ? "◐ 实况 #\(t.n) 收尾中…" : String(format: "● 实况 #%d  %.1f / %.0f 秒", t.n, e, t.total)
+        } else {
+            islandLabel.text = "◐ 实况 #\(t.n) 合成保存中…"
         }
     }
 
@@ -1059,6 +1102,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             }
         }
         if !liveTasks.contains(where: { $0.phase == 0 }) { liveTick?.invalidate(); liveTick = nil }
+        updateIsland()
+        if !islandView.isHidden { liveStack.isHidden = true }     // 灵动岛在显示进度，左上角的进度行就收起来
     }
 
     /// 一张实况收尾。所有实况都完成了，进度条才一起收起来

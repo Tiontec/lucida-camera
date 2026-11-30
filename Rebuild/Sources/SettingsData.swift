@@ -2,19 +2,6 @@
 import Foundation
 
 extension SettingsRegistry {
-    static func build_account() -> SCollection {
-        var groups: [SGroup] = []
-        do {
-            var items: [SItem] = []
-            do {
-                var opts: [SOption] = []
-                items.append(SItem(id: "acct", title: "登录账号", sub: "等登录与会员功能上线后开放", type: .link, scope: .both, status: .soon, def: "", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "person.crop.circle", min: 0, max: 0))
-            }
-            groups.append(SGroup(head: "", foot: "", items: items))
-        }
-        return SCollection(id: "account", title: "账号", kind: .inline, summary: "", intro: "", icon: "", groups: groups)
-    }
-
     static func build_appearance() -> SCollection {
         var groups: [SGroup] = []
         do {
@@ -260,17 +247,6 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
-                opts.append(SOption(v: "live", title: "边变焦边切镜头", sub: "三颗镜头（超广角 / 主摄 / 长焦）同时开着，跨过倍数时画面柔和淡入淡出，不黑屏；到长焦倍数（如 3×）就换长焦。手机不让同时开多颗时，自动改为「定格 → 换镜头 → 淡入」", short: "边变焦边切", soon: false))
-                opts.append(SOption(v: "after", title: "数码接力切镜头", sub: "0.5× 时点长焦倍数（≥5×）：不经主摄，先用超广角数码放大到位，停稳 1 秒再淡入长焦；在长焦点 0.5×：先开超广角（对应倍数）再数码缩回。每次都「预热 → 交换画面」，不黑屏，允许少量等待", short: "数码接力", soon: false))
-                opts.append(SOption(v: "orig", title: "原版（澄影 23）", sub: "超广角 ↔ 主摄的切换方式原封不动，不预热；长焦在变焦停住后才切", short: "原版", soon: false))
-                items.append(SItem(id: "lensSwitch", title: "倍率镜头切换", sub: "等倍率镜头切换功能完成后开放，下面三种切换方式都还没有接入", type: .radio, scope: .both, status: .soon, def: "orig", options: opts, notes: ["长焦从 10× 起使用：3×~10× 之间用主摄数码放大。三种方式都能用上长焦。\n手机允许同时开多颗镜头时，「边变焦边切」和「数码接力」用「预热」瞬间换画面；iPhone 通常一次只能开一颗镜头，这时三种方式的长焦都是「变焦停住后：定格画面 → 换镜头 → 淡入」，变焦途中不会去开摄像头。往更广的方向变焦（例如 30× 退回 2×）时长焦拍不到，会立刻换。"], dest: "", inline: false, reconfigure: false, icon: "arrow.right.to.line", min: 0, max: 0))
-            }
-            groups.append(SGroup(head: "", foot: "变焦到超广角 / 主摄 / 长焦（10× 起）的倍数时怎么换镜头。三颗镜头会提前同时打开待命，多耗一点电；4K 或手机不支持同时开多颗镜头时自动不启用。", items: items))
-        }
-        do {
-            var items: [SItem] = []
-            do {
-                var opts: [SOption] = []
                 opts.append(SOption(v: "30", title: "不扩充（最高 30×）", sub: "原来的范围", short: "最高 30×", soon: false))
                 opts.append(SOption(v: "50", title: "扩充到 50×", sub: "超出镜头本身的部分为数码放大", short: "扩充到 50×", soon: false))
                 opts.append(SOption(v: "80", title: "扩充到 80×", sub: "画质会下降，但变焦动作保持顺滑", short: "扩充到 80×", soon: false))
@@ -427,7 +403,6 @@ extension SettingsRegistry {
 
     static func buildAll() -> [SCollection] {
         var all: [SCollection] = []
-        all.append(build_account())
         all.append(build_appearance())
         all.append(build_shoot())
         all.append(build_photo())

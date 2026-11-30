@@ -37,17 +37,15 @@ enum LivePhotoSaver {
 
     /// 同上，并且把新资源在系统相册里的 localIdentifier 交回来
     /// 连拍时可能同时有十几张要存：全部排进同一条队列，一次只处理一张（以前同时处理，十几张 4K 照片同时重新编码，内存撑爆就闪退）
-    private static let saveQ = DispatchQueue(label: "lucida.livesave", qos: .utility)
+    /// 并行保存：每张实况各自处理，前一张还没存完，后一张不用排队等
+    private static let saveQ = DispatchQueue(label: "lucida.livesave", qos: .utility, attributes: .concurrent)
     static func saveWithID(photo: URL, video: URL, duration: Double, still stillSec: Double? = nil, completion: @escaping (Bool, String?, String?) -> Void) {
         saveQ.async {
-            let sem = DispatchSemaphore(value: 0)
             autoreleasepool {
                 saveNow(photo: photo, video: video, duration: duration, still: stillSec) { ok, msg, id in
                     DispatchQueue.main.async { completion(ok, msg, id) }
-                    sem.signal()
                 }
             }
-            _ = sem.wait(timeout: .now() + 60)
         }
     }
 

@@ -8,6 +8,11 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
+        UpdateEntry(version: "2.8.0", date: "2026-11-28", group: "new", items: [
+            UpdateItem(title: "灵动岛（新）", body: "设置 → 外观 → 灵动岛样式 选「iPhone 17 Pro」或「iPhone 18 Pro」后，屏幕顶部中间出现黑色胶囊，拍实况时显示进度（录制几秒、收尾中、合成保存中）。选「无」就不显示，只用左上角的计时。"),
+            UpdateItem(title: "实况更快", body: "实况写文件不再等待轮询（之前每一帧最多等 4 秒）；多张实况各自收尾、各自保存，前一张慢不再挡住后一张。每张实况会记一条耗时日志（取齐画面、写文件、从快门到存入相册用了多久）。"),
+            UpdateItem(title: "设置删减", body: "删除「倍率镜头切换」和「登录账号」。"),
+        ]),
         UpdateEntry(version: "2.7.4", date: "2026-11-26", group: "new", items: [
             UpdateItem(title: "检查更新", body: "点一下打开 iOS 版的 GitHub 库（Tiontec/lucida-camera-iOS），去那里下载新版本。"),
             UpdateItem(title: "更新日记补全", body: "1.0.0 到 2.7.0 每个版本的更新内容都补进了版本更新页，按版本从新到旧排列。"),
