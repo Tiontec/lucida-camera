@@ -8,6 +8,15 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
+        UpdateEntry(version: "3.0.0", date: "2026-12-02", group: "new", items: [
+            UpdateItem(title: "启动画面（新）", body: "打开 App 时先显示图标和澄影文字，停约 1 秒，再用波浪平滑过渡到拍摄界面（不需要的话可以关掉）。"),
+            UpdateItem(title: "启动动画开关", body: "设置 → 外观 → 启动动画，默认关闭；关闭时快速打开，和以前一样。"),
+        ]),
+        UpdateEntry(version: "2.10.0", date: "2026-12-01", group: "new", items: [
+            UpdateItem(title: "切换波浪动效（新）", body: "设置 ⇄ 故障报告 切换时播放波浪：前进时波浪扫过旧页、新页从光源处露出来；返回时波浪收回光源，边收边回到设置页。前进约 3.6 秒，返回约 2.5 秒。"),
+            UpdateItem(title: "故障报告返回", body: "点左上角返回走波浪；左滑返回在故障报告页关闭，避免绕过波浪。"),
+            UpdateItem(title: "说明", body: "波浪需要 iOS 17 及以上，并且没有开启「减少动态效果」；低版本仍是原来的切换。"),
+        ]),
         UpdateEntry(version: "2.9.0", date: "2026-11-28", group: "new", items: [
             UpdateItem(title: "故障报错日志：搜索", body: "页面顶部有搜索框和「搜索」按钮，输入时间、标签、内容或级别（错误 / 警告 / 信息）都能找到；多个词用空格隔开，需要同时命中。「清除」恢复全部。"),
             UpdateItem(title: "故障报错日志：高亮与分组", body: "搜索结果里命中的文字用黄色底标出；列表按天分组，每天显示条数。"),

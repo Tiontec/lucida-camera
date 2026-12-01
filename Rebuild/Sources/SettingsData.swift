@@ -19,6 +19,14 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
+                items.append(SItem(id: "splash", title: "启动动画", sub: "打开 App 时先显示图标和澄影文字，再用波浪过渡到拍摄界面。关闭时快速打开", type: .toggle, scope: .both, status: .live, def: "0", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "sparkles", min: 0, max: 0))
+            }
+            groups.append(SGroup(head: "", foot: "", items: items))
+        }
+        do {
+            var items: [SItem] = []
+            do {
+                var opts: [SOption] = []
                 opts.append(SOption(v: "mid", title: "原中版", sub: "默认皮肤", short: "原中版", soon: false))
                 opts.append(SOption(v: "fish", title: "大肥鱼", sub: "带角色的皮肤", short: "大肥鱼", soon: false))
                 items.append(SItem(id: "skin", title: "外观 / 皮肤", sub: "", type: .radio, scope: .both, status: .live, def: "mid", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "paintbrush", min: 0, max: 0))

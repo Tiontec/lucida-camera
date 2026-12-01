@@ -115,6 +115,44 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         }
     }
 
+    // ───── 启动画面（3.0.0）：图标 + 澄影文字，停一会儿，波浪过渡到拍摄界面（设置里默认关闭）─────
+    private var splashChecked = false
+
+    private func startSplashIfOn() {
+        guard !splashChecked else { return }
+        splashChecked = true
+        guard SettingsStore.bool("splash"), #available(iOS 17.0, *), SettingsWave.canPlay else { return }   // 关闭：快速打开
+        let splash = UIView(frame: view.bounds)
+        splash.backgroundColor = UIColor(red: 0.043, green: 0.055, blue: 0.110, alpha: 1)                   // LaunchBG = #0B0E1C
+        splash.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        let logo = UIImageView(image: UIImage(named: "LaunchIcon"))                                          // 图标 + 澄影文字
+        logo.contentMode = .scaleAspectFit
+        logo.frame = splash.bounds.insetBy(dx: splash.bounds.width * 0.18, dy: splash.bounds.height * 0.22)
+        logo.autoresizingMask = [.flexibleWidth, .flexibleHeight]
+        splash.addSubview(logo)
+        view.addSubview(splash)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
+            guard let self = self else { splash.removeFromSuperview(); return }
+            let size = self.view.bounds.size
+            let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 1) 启动画面截图（波浪要带走的）
+            splash.isHidden = true                                                 // 2) 藏起来，再截拍摄界面
+            let camImg = SettingsWave.shotHierarchy(of: self.view, size: size)
+            splash.isHidden = false                                                // 3) 启动画面还在下面，波浪从它上面过去
+            if #available(iOS 17.0, *) {
+                SettingsWaveRunner.play(on: self, content: launchImg, revealed: camImg, forward: true) {
+                    splash.removeFromSuperview()                                   // 4) 波浪结束：去掉启动画面
+                }
+            } else {
+                splash.removeFromSuperview()
+            }
+        }
+    }
+
+    override func viewDidAppear(_ animated: Bool) {
+        super.viewDidAppear(animated)
+        startSplashIfOn()
+    }
+
     override func viewDidLoad() {
         super.viewDidLoad()
         view.backgroundColor = .black

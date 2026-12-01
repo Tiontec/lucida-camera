@@ -13,7 +13,13 @@ final class SettingsContext {
 
     func changed(_ reconfigure: Bool) { onChange?(reconfigure) }
     func push(_ kind: SettingsPageKind) {
-        nav?.pushViewController(SettingsPageViewController(ctx: self, kind: kind), animated: true)
+        guard let nav = nav else { return }
+        let to = SettingsPageViewController(ctx: self, kind: kind)
+        if case .page("log") = kind, SettingsWave.canPlay, #available(iOS 17.0, *) {
+            SettingsWaveNav.forward(nav: nav, to: to)      // 设置 → 故障报告：播前进波浪
+            return
+        }
+        nav.pushViewController(to, animated: true)
     }
 }
 
@@ -112,10 +118,22 @@ final class SettingsPageViewController: UIViewController {
     override func viewWillAppear(_ animated: Bool) {
         super.viewWillAppear(animated)
         rebuild()      // 从子页回来时，右侧的当前值要刷新
+        // 故障报告页：关掉左滑返回。左滑会绕过波浪、直接滑走页面，返回只走按钮（波浪）
+        if case .page("log") = kind { navigationController?.interactivePopGestureRecognizer?.isEnabled = false }
+    }
+
+    override func viewWillDisappear(_ animated: Bool) {
+        super.viewWillDisappear(animated)
+        if case .page("log") = kind { navigationController?.interactivePopGestureRecognizer?.isEnabled = true }
     }
 
     @objc private func backTapped() {
-        if isHome { dismiss(animated: true) } else { navigationController?.popViewController(animated: true) }
+        if isHome { dismiss(animated: true); return }
+        if case .page("log") = kind, SettingsWave.canPlay, #available(iOS 17.0, *), let nav = navigationController {
+            SettingsWaveNav.back(nav: nav)                 // 故障报告 → 设置：播返回波浪
+            return
+        }
+        navigationController?.popViewController(animated: true)
     }
 
     // MARK: - 画页面
