@@ -174,36 +174,6 @@ enum SettingsWaveRunner {
         return model
     }
 
-    /// 在 host 上播一次波浪；结束后移除覆盖层，再调用 completion
-    /// 实时版：动画全程不拦触摸，波浪扫过的区域露出的就是真实界面，可以边播边点。
-    /// content 是「要带走的画面」的截图（启动画面是静态的，怎么截都行）；revealed 不传图，下面真实界面本身充当。
-    /// onStageUp：舞台第一帧已把 content 画上屏时调用（撤掉真正的启动画面视图）。
-    static func playLive(on host: UIViewController, content: UIImage, source: CGRect, onStageUp: @escaping () -> Void) {
-        var hosting: UIHostingController<SettingsWaveLiveStage>?
-        var finished = false
-        let stage = SettingsWaveLiveStage(content: content, source: source, onFinish: {
-            guard !finished else { return }
-            finished = true
-            if let hc = hosting {
-                hc.willMove(toParent: nil)
-                hc.view.removeFromSuperview()
-                hc.removeFromParent()
-            }
-            hosting = nil
-        })
-        let hc = UIHostingController(rootView: stage)
-        hosting = hc
-        hc.view.backgroundColor = .clear
-        hc.view.isUserInteractionEnabled = false        // 关键：触摸全程落到下面的真实界面
-        host.addChild(hc)
-        hc.view.frame = host.view.bounds
-        hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
-        host.view.addSubview(hc.view)
-        hc.didMove(toParent: host)
-        // 舞台第一帧画的就是同一张启动画面（content），上了屏再撤掉真正的启动画面视图，不会闪
-        DispatchQueue.main.asyncAfter(deadline: .now() + 0.12, execute: onStageUp)
-    }
-
     static func play(on host: UIViewController, content: UIImage, revealed: UIImage, forward: Bool, completion: @escaping () -> Void) {
         let size = host.view.bounds.size
         let src = SettingsWave.source(for: size)
