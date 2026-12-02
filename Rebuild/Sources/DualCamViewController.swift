@@ -134,13 +134,12 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         DispatchQueue.main.asyncAfter(deadline: .now() + 1.0) { [weak self] in
             guard let self = self else { splash.removeFromSuperview(); return }
             let size = self.view.bounds.size
-            let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 1) 启动画面截图（波浪要带走的）
-            splash.isHidden = true                                                 // 2) 藏起来，再截拍摄界面
-            let camImg = SettingsWave.shotHierarchy(of: self.view, size: size)
-            splash.isHidden = false                                                // 3) 启动画面还在下面，波浪从它上面过去
+            let launchImg = SettingsWave.shotHierarchy(of: splash, size: size)     // 启动画面截图（波浪要带走的）
+            splash.isUserInteractionEnabled = false                                // 启动画面本身也不拦触摸了
+            // 实时版：不再截拍摄界面 —— 没有闪烁、没有黑色预览，动画中就能点快门 / 变焦 / 设置
             if #available(iOS 17.0, *) {
-                SettingsWaveRunner.play(on: self, content: launchImg, revealed: camImg, forward: true) {
-                    splash.removeFromSuperview()                                   // 4) 波浪结束：去掉启动画面
+                SettingsWaveRunner.playLive(on: self, content: launchImg, source: SettingsWave.source(for: size)) {
+                    splash.removeFromSuperview()                                   // 第一帧已接管，撤掉启动画面
                 }
             } else {
                 splash.removeFromSuperview()
@@ -165,6 +164,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             zoomMini.widthAnchor.constraint(equalToConstant: 84),
             zoomMini.heightAnchor.constraint(equalToConstant: 56)])
         islandView.backgroundColor = .black
+        islandView.layer.borderWidth = 1
+        islandView.layer.borderColor = UIColor(white: 1, alpha: 0.28).cgColor   // 黑底上的细边，看得见
         islandView.layer.cornerRadius = 18.5; islandView.layer.cornerCurve = .continuous
         islandView.isHidden = true
         islandView.isUserInteractionEnabled = false
@@ -177,8 +178,8 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let iw = islandView.widthAnchor.constraint(equalToConstant: 126)
         islandWidthC = iw
         NSLayoutConstraint.activate([
-            islandView.centerXAnchor.constraint(equalTo: view.centerXAnchor),
-            islandView.topAnchor.constraint(equalTo: view.safeAreaLayoutGuide.topAnchor, constant: 6),
+            islandView.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            islandView.topAnchor.constraint(equalTo: stage.topAnchor, constant: 10),     // 取景框里面的上方
             islandView.heightAnchor.constraint(equalToConstant: 37), iw,
             islandLabel.centerXAnchor.constraint(equalTo: islandView.centerXAnchor),
             islandLabel.centerYAnchor.constraint(equalTo: islandView.centerYAnchor),
@@ -394,7 +395,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             l.centerXAnchor.constraint(equalTo: stage.centerXAnchor).isActive = true
             l.heightAnchor.constraint(equalToConstant: 26).isActive = true
         }
-        readout.topAnchor.constraint(equalTo: stage.topAnchor, constant: 10).isActive = true
+        readout.topAnchor.constraint(equalTo: stage.topAnchor, constant: 53).isActive = true   // 让出灵动岛的一行（10 + 37 + 6）
         readout.widthAnchor.constraint(greaterThanOrEqualToConstant: 190).isActive = true
         presetLabel.textColor = .white; presetLabel.font = .systemFont(ofSize: 13, weight: .semibold); presetLabel.textAlignment = .center
         presetLabel.backgroundColor = UIColor(white: 0, alpha: 0.45); presetLabel.layer.cornerRadius = 13; presetLabel.clipsToBounds = true; presetLabel.isHidden = true
@@ -1105,10 +1106,13 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let style = dualIslandStyle
         guard style != .none, liveTimerOn, let t = liveTasks.last(where: { $0.phase < 2 }) else {
             islandView.isHidden = true
+            timerTop.constant = 10            // 灵动岛不在了，计时胶囊回到原位
             return
         }
         islandWidthC?.constant = dualIslandWidth(style)
         islandView.isHidden = false
+        view.bringSubviewToFront(islandView)        // 取景区不能盖住它
+        timerTop.constant = 53           // 灵动岛在顶部中间，计时胶囊让出一行
         if t.phase == 0 {
             let e = min(t.total, min(1.5, t.total / 2) + Date().timeIntervalSince(t.t0))
             islandLabel.text = e >= t.total ? "◐ 实况 #\(t.n) 收尾中…" : String(format: "● 实况 #%d  %.1f / %.0f 秒", t.n, e, t.total)

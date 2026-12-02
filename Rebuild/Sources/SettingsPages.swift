@@ -128,6 +128,7 @@ final class SettingsPageViewController: UIViewController {
     }
 
     @objc private func backTapped() {
+        if #available(iOS 17.0, *), let m = SettingsWaveNav.activeModel { m.isRevealed = false; return }   // 动画中途返回：从当前位置倒放
         if isHome { dismiss(animated: true); return }
         if case .page("log") = kind, SettingsWave.canPlay, #available(iOS 17.0, *), let nav = navigationController {
             SettingsWaveNav.back(nav: nav)                 // 故障报告 → 设置：播返回波浪

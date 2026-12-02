@@ -8,6 +8,11 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
+        UpdateEntry(version: "3.1.0", date: "2026-12-03", group: "new", items: [
+            UpdateItem(title: "设置 ⇄ 故障报告的波浪改成实时版", body: "进入故障报告时，页面直接放好，波浪扫过的地方露出真实的故障报告页；返回时波浪收回，露出设置页。两个方向都是边播边能点。"),
+            UpdateItem(title: "中途返回更顺", body: "进入的波浪还没播完就按返回，会从当前位置直接倒放回设置，不再直接跳回拍摄界面。"),
+            UpdateItem(title: "灵动岛位置", body: "拍实况时的灵动岛挪到取景框里面的上方，加了细边；帧率分辨率和录制计时胶囊让位，不再被挡住。"),
+        ]),
         UpdateEntry(version: "3.0.0", date: "2026-12-02", group: "new", items: [
             UpdateItem(title: "启动画面（新）", body: "打开 App 时先显示图标和澄影文字，停约 1 秒，再用波浪平滑过渡到拍摄界面（不需要的话可以关掉）。"),
             UpdateItem(title: "启动动画开关", body: "设置 → 外观 → 启动动画，默认关闭；关闭时快速打开，和以前一样。"),
@@ -414,11 +419,6 @@ enum ContentData {
         ]),
         UpdateEntry(version: "3.1.1", date: "2026年10月21日", group: "old", items: [
             UpdateItem(title: "", body: "加回「原相机拍 HEIC」。"),
-        ]),
-        UpdateEntry(version: "3.1.0", date: "2026年10月21日", group: "old", items: [
-            UpdateItem(title: "摄像头检测", body: "自动检测手机的摄像头，分成超广角、主摄、长焦，可在「更多设置 → 摄像头检测」查看。"),
-            UpdateItem(title: "变焦放大取景框", body: "高倍变焦时画面左上角出现小取景框，可选「大于 10× / 20× / 25× 显示」，默认大于 10×。"),
-            UpdateItem(title: "版本更新", body: "「更多设置」里新增「版本更新」，更新弹窗只弹一次。"),
         ]),
     ]
 

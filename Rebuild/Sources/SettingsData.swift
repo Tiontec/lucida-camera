@@ -27,6 +27,16 @@ extension SettingsRegistry {
             var items: [SItem] = []
             do {
                 var opts: [SOption] = []
+                opts.append(SOption(v: "soft", title: "微模糊", sub: "微微模糊加折射（默认）", short: "微模糊", soon: false))
+                opts.append(SOption(v: "clear", title: "无模糊", sub: "只有折射，没有模糊", short: "无模糊", soon: false))
+                items.append(SItem(id: "waveBlur", title: "波浪动效", sub: "所有波浪动画（开屏、设置与故障报告之间）是否带微模糊。默认微模糊", type: .radio, scope: .both, status: .live, def: "soft", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "waveform", min: 0, max: 0))
+            }
+            groups.append(SGroup(head: "", foot: "", items: items))
+        }
+        do {
+            var items: [SItem] = []
+            do {
+                var opts: [SOption] = []
                 opts.append(SOption(v: "mid", title: "原中版", sub: "默认皮肤", short: "原中版", soon: false))
                 opts.append(SOption(v: "fish", title: "大肥鱼", sub: "带角色的皮肤", short: "大肥鱼", soon: false))
                 items.append(SItem(id: "skin", title: "外观 / 皮肤", sub: "", type: .radio, scope: .both, status: .live, def: "mid", options: opts, notes: [], dest: "", inline: false, reconfigure: false, icon: "paintbrush", min: 0, max: 0))

@@ -156,7 +156,7 @@ private struct WaveStage<Content: View, Revealed: View>: View, Animatable {
     }
 
     /// The blur radius of the first blurred copy; the second has the full radius.
-    private static var nearBlur: Double { 7 }
+    private var nearBlur: Double { min(7, style.blur) }   // 近层模糊不超过总模糊（微模糊时跟着变小）
 
     var body: some View {
         GeometryReader { geo in
@@ -189,8 +189,8 @@ private struct WaveStage<Content: View, Revealed: View>: View, Animatable {
     private func side<Side: View>(_ view: Side, side: Float, field: [Float], lens: Bool, blurred: Bool) -> some View {
         ZStack {
             view
-            copy(of: view, radius: Self.nearBlur, from: 0, to: Self.nearBlur, field: field, on: blurred)
-            copy(of: view, radius: style.blur, from: Self.nearBlur, to: style.blur, field: field, on: blurred)
+            copy(of: view, radius: nearBlur, from: 0, to: nearBlur, field: field, on: blurred)
+            copy(of: view, radius: style.blur, from: nearBlur, to: style.blur, field: field, on: blurred)
         }
         // One image: without the group each item goes through the shader alone,
         // and the channels of a half-transparent copy part into coloured bands.
