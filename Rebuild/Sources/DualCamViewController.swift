@@ -190,6 +190,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         engine.layout.border = st.border
         engine.layout.style = st.pipStyleSplit ? .split : .pip
         buildUI()
+        view.insertSubview(zoomMini, aboveSubview: stage)              // 取景区不能盖住变焦小框
         engine.onPressure = { [weak self] m in self?.say(m, 3.5) }
         applyGlass()
         refreshThumb()
@@ -552,7 +553,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
     private func syncButtons() {
         btnLive.active = st.liveOn; btnLive.isEnabled = mode == .photo; btnLive.alpha = mode == .photo ? 1 : 0.4
-        btnPalette.active = !(st.gradeBack.isPaletteNeutral && st.gradeFront.isPaletteNeutral) || paletteOpen
+        btnPalette.active = !(st.gradeBack.isNeutral && st.gradeFront.isNeutral) || paletteOpen
         updatePaletteGlyph()
         btnTorch.active = torchOn; btnMirror.active = st.mirror
         btnLayout.setSymbol(engine.layout.style == .pip ? "rectangle.split.1x2" : "pip", size: 34)
@@ -759,14 +760,19 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
 
     @objc private func openMore() {
+        guard presentedViewController == nil else { return }          // 防重入：动画中连点不叠第二个面板
         setSpecPanel(false)
         let v = FunctionsViewController()
+        v.sourceRadius = btnMore.bounds.height / 2                     // 面板从这个按钮弹性展开、关闭时缩回
+        v.sourceRect = { [weak self] in
+            guard let b = self?.btnMore else { return .zero }
+            return b.convert(b.bounds, to: nil)                        // 窗口坐标（面板是 overFullScreen，和窗口对齐）
+        }
         v.onOpenSettings = { [weak self] in self?.openSettings() }
         v.dualOn = engine.dual
         v.onToggleDual = { [weak self] on, done in self?.setDual(on, done) }
         v.onOpenPalette = { [weak self] in self?.setPalette(true) }
         v.onOpenRatio = { [weak self] in self?.setSpecPanel(true) }
-        v.onOpenFilter = { [weak self] in self?.openFilter() }
         v.timerSec = st.timerSec
         v.onCycleTimer = { [weak self] in
             guard let self = self else { return 0 }
@@ -782,16 +788,6 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.syncSpecPill()
             return self.st.flashMode
         }
-        v.modalPresentationStyle = .overFullScreen
-        present(v, animated: false)
-    }
-
-    /// 滤镜影调卡片：选中的滤镜并进调色（GradeState），预览 / 拍照 / 录像一起生效；录制中不让改
-    private func openFilter() {
-        guard !engine.isRecording, !recUI else { say("录制中无法使用滤镜", 3); return }
-        let v = FilterSheetViewController()
-        v.onPick = { [weak self] i in self?.say(i == 0 ? "已关闭滤镜" : "滤镜：" + FilterStore.items[i].name) }
-        v.isBusy = { [weak self] in self?.engine.isRecording ?? false }
         v.modalPresentationStyle = .overFullScreen
         present(v, animated: false)
     }

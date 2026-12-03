@@ -9,8 +9,6 @@ final class FunctionsViewController: UIViewController {
     var onOpenSettings: (() -> Void)?
     var onOpenPalette: (() -> Void)?
     var onOpenRatio: (() -> Void)?
-    /// 滤镜影调：关掉面板后打开滤镜卡片（录制中由相机页提示并拒绝）
-    var onOpenFilter: (() -> Void)?
     /// 闪光灯：当前模式（0 关 / 1 自动 / 2 开）；点一下切到下一档，回调返回新的模式
     var flashMode = 0
     var onCycleFlash: (() -> Int)?
@@ -20,6 +18,12 @@ final class FunctionsViewController: UIViewController {
     /// 双摄开关：当前状态 / 请求切换（回调：最终状态，提示文字）
     var dualOn = false
     var onToggleDual: ((Bool, @escaping (Bool, String?) -> Void) -> Void)?
+
+    /// 缩放展开（zoom transition 技能包）：返回「触发按钮」在屏幕（窗口）坐标里的矩形。
+    /// 给了就从按钮位置弹性放大成面板、关闭时缩回按钮；不给 / 开了「减少动态效果」就用原来的抽屉动画。
+    var sourceRect: (() -> CGRect)?
+    var sourceRadius: CGFloat = 23
+    private let endRadius: CGFloat = 34
 
     private let st = DualSettings.shared
     private let dim = UIView()
@@ -89,7 +93,6 @@ final class FunctionsViewController: UIViewController {
             if it.action == .toggleDual { t.active = dualOn }
             if it.action == .cycleFlash { t.active = flashMode != 0 }
             if it.action == .cycleTimer { t.active = timerSec != 0 }
-            if it.action == .openFilter { t.active = FilterStore.isOn }
             t.addTarget(self, action: #selector(tileTapped(_:)), for: .touchUpInside)
             content.addSubview(t)
             tiles.append(t)
@@ -136,9 +139,41 @@ final class FunctionsViewController: UIViewController {
         guard !shown else { return }
         shown = true
         computeMetrics()
+        if let srcFn = sourceRect, !UIAccessibility.isReduceMotionEnabled {
+            // 面板先按最终位置排好版，再用 transform 把它「贴」到按钮上，然后弹性放大到位（不动布局，只动变换和圆角）
+            let src = srcFn()
+            setHeight(hMin)
+            zoomVisual(0, src: src)
+            content.alpha = 0                                      // 里面的内容晚一点淡入，缩放中不乱晃
+            UIView.animate(withDuration: 0.5, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0,
+                           options: [.allowUserInteraction], animations: {
+                self.sheet.transform = .identity
+                self.sheet.layer.cornerRadius = self.endRadius
+            }, completion: { _ in
+                self.sheet.transform = .identity                   // 结束后变换完全复位，不污染后面的拖动 / 布局
+                self.sheet.layer.cornerRadius = self.endRadius
+            })
+            UIView.animate(withDuration: 0.22, delay: 0.15, options: [.allowUserInteraction]) { self.content.alpha = 1 }
+            return
+        }
         UIView.animate(withDuration: 0.5, delay: 0, usingSpringWithDamping: 0.85, initialSpringVelocity: 0.3, options: [.allowUserInteraction]) {
             self.setHeight(self.hMin)
         }
+    }
+
+    /// t：0 = 面板视觉上贴在按钮上，1 = 最终位置。只改 transform 和圆角。
+    /// 缩放围绕面板中心，再平移补中心差；圆角被缩放拉扁，所以除以 sx 抵消，视觉圆角才是从小到大平滑长。
+    private func zoomVisual(_ t: CGFloat, src: CGRect) {
+        let size = sheet.bounds.size
+        guard size.width > 1, size.height > 1, src.width > 1, src.height > 1 else { sheet.transform = .identity; return }
+        let tc = sheet.center
+        let sx = src.width / size.width + (1 - src.width / size.width) * t
+        let sy = src.height / size.height + (1 - src.height / size.height) * t
+        let cx = src.midX + (tc.x - src.midX) * t
+        let cy = src.midY + (tc.y - src.midY) * t
+        sheet.transform = CGAffineTransform(translationX: cx - tc.x, y: cy - tc.y).scaledBy(x: sx, y: sy)
+        let r = sourceRadius + (endRadius - sourceRadius) * t
+        sheet.layer.cornerRadius = r / max(sx, 0.001)
     }
 
     /// 把面板高度设成 h（拖动时每一帧都调；动画块里调就是动画）。按钮的行距随高度变大：半屏时紧凑，拉开后撑满
@@ -208,6 +243,19 @@ final class FunctionsViewController: UIViewController {
     private func dismissPanel(then: (() -> Void)? = nil) {
         if closing { return }
         closing = true
+        if let srcFn = sourceRect, !UIAccessibility.isReduceMotionEnabled {
+            // 缩回「现在」的按钮位置（关闭时重新取，转屏 / 滚动后按钮可能挪了）；先缓后快，没有回弹
+            let src = srcFn()
+            UIView.animate(withDuration: 0.34, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
+                self.zoomVisual(0, src: src)
+                self.content.alpha = 0
+                self.dim.alpha = 0
+            }, completion: { _ in
+                self.sheet.transform = .identity
+                self.dismiss(animated: false) { then?() }
+            })
+            return
+        }
         UIView.animate(withDuration: 0.28, delay: 0, options: [.curveEaseIn, .beginFromCurrentState], animations: {
             self.setHeight(0)
         }, completion: { _ in
@@ -304,9 +352,6 @@ final class FunctionsViewController: UIViewController {
             }
         case .openRatio:
             let cb = onOpenRatio
-            dismissPanel { cb?() }
-        case .openFilter:
-            let cb = onOpenFilter
             dismissPanel { cb?() }
         case .cycleFlash:
             guard let cycle = onCycleFlash else { return }

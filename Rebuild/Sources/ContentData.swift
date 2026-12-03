@@ -8,80 +8,83 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
-        UpdateEntry(version: "3.2.0", date: "2026-12-03", group: "new", items: [
-            UpdateItem(title: "多功能面板新增「滤镜影调」", body: "点开后是一排滤镜卡片——原画面、徕卡自然纪实、徕卡黑白、Kodak Portra 400、Fujifilm Classic Chrome、蔡司清透、CineStill 800T 电影夜景。点哪张就用哪张，取景框马上变化，选中的卡片有绿色描边，再点「原画面」就关掉。"),
-            UpdateItem(title: "拍照和录像都带滤镜", body: "预览、拍出来的照片、录下来的视频用的是同一套颜色运算，所见即所得。滤镜和调色盘（预设、色调、颜色、质感、颗粒）可以同时用，效果叠加在一起。"),
-            UpdateItem(title: "前后摄像头共用同一个滤镜，并且会记住", body: "下次打开还是上次选的那个。录制中不能更换滤镜，会提示「录制中无法使用滤镜」。"),
-            UpdateItem(title: "注意", body: "卡片上的缩略图是用一张固定的样张算出来的颜色效果，只用来参考；清晰度、颗粒、光晕这类效果只在真正的画面里才看得到。6 个滤镜均为模拟风格，并非官方滤镜或官方参数。"),
+        UpdateEntry(version: "3.4.0", date: "2026-12-03", group: "new", items: [
+            UpdateItem(title: "多功能面板改成「缩放展开」", body: "点底部右边的多功能按钮，面板从按钮位置带一点弹性放大展开，关闭时缩回按钮。开了「减少动态效果」会退回原来的抽屉动画；动画中连点按钮不会叠第二个面板。"),
+            UpdateItem(title: "变焦小框不再被取景框盖住", body: "调整了它和取景框的前后层次。"),
         ]),
-        UpdateEntry(version: "3.1.0", date: "2026-12-03", group: "new", items: [
+        UpdateEntry(version: "3.3.0", date: "2026-12-03", group: "old", items: [
+            UpdateItem(title: "液态玻璃折射（新）", body: "「波浪动效」里原来的「微模糊」在苹果上改名为「液态玻璃折射」。设置 ⇄ 故障报告、开屏动画，都会有一个液态玻璃的玻璃罩跟着波浪走，波浪打开后慢慢消失，下面是实时画面。"),
+            UpdateItem(title: "无模糊", body: "和上一版一样，没有折射，实时播放第二个页面。"),
+            UpdateItem(title: "兼容", body: "液态玻璃需要 iOS 26 及以上，并用 Xcode 26 编译；低版本自动退回「无模糊」。"),
+        ]),
+        UpdateEntry(version: "3.1.0", date: "2026-12-03", group: "old", items: [
             UpdateItem(title: "设置 ⇄ 故障报告的波浪改成实时版", body: "进入故障报告时，页面直接放好，波浪扫过的地方露出真实的故障报告页；返回时波浪收回，露出设置页。两个方向都是边播边能点。"),
             UpdateItem(title: "中途返回更顺", body: "进入的波浪还没播完就按返回，会从当前位置直接倒放回设置，不再直接跳回拍摄界面。"),
             UpdateItem(title: "灵动岛位置", body: "拍实况时的灵动岛挪到取景框里面的上方，加了细边；帧率分辨率和录制计时胶囊让位，不再被挡住。"),
         ]),
-        UpdateEntry(version: "3.0.0", date: "2026-12-02", group: "new", items: [
+        UpdateEntry(version: "3.0.0", date: "2026-12-02", group: "old", items: [
             UpdateItem(title: "启动画面（新）", body: "打开 App 时先显示图标和澄影文字，停约 1 秒，再用波浪平滑过渡到拍摄界面（不需要的话可以关掉）。"),
             UpdateItem(title: "启动动画开关", body: "设置 → 外观 → 启动动画，默认关闭；关闭时快速打开，和以前一样。"),
         ]),
-        UpdateEntry(version: "2.10.0", date: "2026-12-01", group: "new", items: [
+        UpdateEntry(version: "2.10.0", date: "2026-12-01", group: "old", items: [
             UpdateItem(title: "切换波浪动效（新）", body: "设置 ⇄ 故障报告 切换时播放波浪：前进时波浪扫过旧页、新页从光源处露出来；返回时波浪收回光源，边收边回到设置页。前进约 3.6 秒，返回约 2.5 秒。"),
             UpdateItem(title: "故障报告返回", body: "点左上角返回走波浪；左滑返回在故障报告页关闭，避免绕过波浪。"),
             UpdateItem(title: "说明", body: "波浪需要 iOS 17 及以上，并且没有开启「减少动态效果」；低版本仍是原来的切换。"),
         ]),
-        UpdateEntry(version: "2.9.0", date: "2026-11-28", group: "new", items: [
+        UpdateEntry(version: "2.9.0", date: "2026-11-28", group: "old", items: [
             UpdateItem(title: "故障报错日志：搜索", body: "页面顶部有搜索框和「搜索」按钮，输入时间、标签、内容或级别（错误 / 警告 / 信息）都能找到；多个词用空格隔开，需要同时命中。「清除」恢复全部。"),
             UpdateItem(title: "故障报错日志：高亮与分组", body: "搜索结果里命中的文字用黄色底标出；列表按天分组，每天显示条数。"),
             UpdateItem(title: "故障报错日志：概览与标签", body: "顶部显示共几条、错误 / 警告 / 信息各几条、当前显示几条；标签按出现次数排列，点一下只看这个标签。"),
             UpdateItem(title: "故障报错日志：操作", body: "新增「复制当前结果」（复制你现在筛选出来的内容）；导出全部、清空保留。"),
         ]),
-        UpdateEntry(version: "2.8.0", date: "2026-11-28", group: "new", items: [
+        UpdateEntry(version: "2.8.0", date: "2026-11-28", group: "old", items: [
             UpdateItem(title: "灵动岛（新）", body: "设置 → 外观 → 灵动岛样式 选「iPhone 17 Pro」或「iPhone 18 Pro」后，屏幕顶部中间出现黑色胶囊，拍实况时显示进度（录制几秒、收尾中、合成保存中）。选「无」就不显示，只用左上角的计时。"),
             UpdateItem(title: "实况更快", body: "实况写文件不再等待轮询（之前每一帧最多等 4 秒）；多张实况各自收尾、各自保存，前一张慢不再挡住后一张。每张实况会记一条耗时日志（取齐画面、写文件、从快门到存入相册用了多久）。"),
             UpdateItem(title: "设置删减", body: "删除「倍率镜头切换」和「登录账号」。"),
         ]),
-        UpdateEntry(version: "2.7.4", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.7.4", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "检查更新", body: "点一下打开 iOS 版的 GitHub 库（Tiontec/lucida-camera-iOS），去那里下载新版本。"),
             UpdateItem(title: "更新日记补全", body: "1.0.0 到 2.7.0 每个版本的更新内容都补进了版本更新页，按版本从新到旧排列。"),
         ]),
-        UpdateEntry(version: "2.7.3", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.7.3", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "双摄小窗默认在左边", body: "打开双摄时，小窗直接出现在左边（之前先出现在右边）。两端统一。"),
             UpdateItem(title: "设置删减", body: "去掉「录像时录制声音」开关（录像一律录声音）和「直录模式」（不需要这个功能）。两端统一。"),
         ]),
-        UpdateEntry(version: "2.7.2", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.7.2", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "版本号同步", body: "iOS 本版没有功能改动，只同步版本号。"),
         ]),
-        UpdateEntry(version: "2.7.1", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.7.1", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "变焦倍率扩充生效", body: "在设置里改了「变焦倍率扩充」，变焦条和转盘马上跟着变（之前要切一次双摄才生效），单摄也能滑到 100×。"),
             UpdateItem(title: "片门全开分开", body: "单摄的片门全开在「取景与拍摄」里单独一个开关；双摄的片门全开在「双摄设置」里。两者互不影响。"),
         ]),
-        UpdateEntry(version: "2.7.0", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.7.0", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "相册导入改正", body: "之前「导入」是把本次拍的照片导进澄影相册，方向反了。现在点「导入」会弹出：\n· 从系统相册选择：照片和视频，可多选，复制进澄影的存储（照片库里的澄影记录），回到相册后出现在列表里并带橙框\n· 从文件选择：从「文件」App 里选照片或视频，同样复制进来\n· 不需要额外的读取权限，系统选择器自己授权；导入的视频可以直接播放"),
             UpdateItem(title: "「导入」按钮默认显示", body: "之前 iOS 相册的导入按钮是隐藏的"),
             UpdateItem(title: "", body: "其余与 2.6.0 一致（变焦放大取景框、100 刻度、大肥鱼皮肤、相册橙框）"),
         ]),
-        UpdateEntry(version: "2.6.0", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.6.0", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "变焦放大取景框", body: "按 设置 → 变焦放大取景框 选的档位（10 / 20 / 25 / 30 / 50 / 80 / 100，默认 10），变焦超过该倍数时相机左上角出现小框，用黄色方框标出当前画面在整幅里的位置（变焦从画面中心放大，黄框在小框中心），拖动变焦时实时刷新"),
             UpdateItem(title: "", body: "新增文件 DualZoomMini.swift，DualCamViewController 在变焦回调里刷新小框"),
             UpdateItem(title: "", body: "其余与 2.5.0 一致（100 刻度、大肥鱼皮肤、相册橙框）"),
         ]),
-        UpdateEntry(version: "2.5.0", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.5.0", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "变焦条补 100 刻度", body: "之前刻度按步长递推，30 之后跳过 100，现在补上主刻度（…30、50、80、100）"),
             UpdateItem(title: "底部变焦胶囊到 50 / 80 / 100", body: "设置上限够大时胶囊会显示这三档，之前只到 30"),
             UpdateItem(title: "新皮肤「大肥鱼」（MVP）", body: "设置 → 外观 → 皮肤 可选「原中版」/「大肥鱼」。大肥鱼强调色变蓝（#7FB6FF）、相机背景变深蓝、左下角有吉祥物。吉祥物位置和大小是近似值；顶部按钮、弹窗的蓝色玻璃样式本版还没做"),
             UpdateItem(title: "相册橙框", body: "澄影拍的照片和视频格子加 #FF8A3D 细框，系统相册里其它的照片视频不加框"),
         ]),
-        UpdateEntry(version: "2.4.0", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.4.0", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "相册显示系统相册的全部照片和视频", body: "不再只显示澄影拍的，新的在前，最多 2000 条；删除会同时删掉系统相册里的那一份（系统会弹确认框）"),
             UpdateItem(title: "设置页刷新率", body: "工程里 CADisableMinimumFrameDurationOnPhone 本来就是开的，iOS 端不需要额外改动。如果 Pro 机型上设置页仍然是 60Hz，请反馈，再针对具体页面查"),
             UpdateItem(title: "", body: "其余与 2.2.1 一致（实况连拍修复、100× 变焦、新图标与开屏）"),
         ]),
-        UpdateEntry(version: "2.2.1", date: "2026-11-26", group: "new", items: [
+        UpdateEntry(version: "2.2.1", date: "2026-11-26", group: "old", items: [
             UpdateItem(title: "实况连拍修复", body: "（5 秒只录 3 秒、连拍后几张失败、拍照拖慢实况）：\n· 收尾等待从 1.5 秒延长到 4 秒，并记录每张取到几帧多少秒，录短了写警告\n· 有实况在等时看门狗不重建编码器、不清样本库；看门狗阈值放宽到 5 秒\n· 照片合成改用独立的图像上下文，不再和取景、实况抢\n· Live Photo 元数据写入实际录到的时长，不再是请求时长"),
             UpdateItem(title: "变焦扩充到 100×", body: "硬件变焦到顶后，剩下的倍数用软件裁剪放大（digitalCrop），取景、录像、拍照、实况都走同一个函数；前置仍是 10×。超出硬件的部分是数码放大，画质会下降"),
             UpdateItem(title: "新图标与开屏", body: "黑角从四角泛洪识别后用归一化高斯卷积平滑延续；AppIcon 用不透明方形，开屏用圆角透明版 + 「澄影」字样，背景交给深色的 LaunchBG。生成脚本 tools/make_icons.py 可复现"),
             UpdateItem(title: "真机待确认", body: "连拍 5 张以上的耗时和成功率，有问题去 设置 → 故障报错日志 搜「实况」"),
         ]),
-        UpdateEntry(version: "2.2.0", date: "2026-11-24", group: "new", items: [
+        UpdateEntry(version: "2.2.0", date: "2026-11-24", group: "old", items: [
             UpdateItem(title: "液态玻璃拉伸动画与按压光效", body: "原生玻璃下也启用「光团跟手 + 拉伸回弹」动效（圆按钮和底部药丸），同时关掉系统 isInteractive 避免两套叠加"),
             UpdateItem(title: "内存快满提示", body: "快门前检查系统可用内存，低于 250 MB 提示「内存快满 慢点拍哦」，只提示、不挡拍摄"),
             UpdateItem(title: "编译错误修复", body: "· 面板 editing 与 UIKit 冲突 → 改名 editingPanel\n· SettingsStore.swift 里重复定义的 countVibrate 已删除\n· DualCamViewController 补 import os"),
@@ -92,65 +95,65 @@ enum ContentData {
             UpdateItem(title: "实况保存方式", body: "照片 + 视频 / 只存实况，旧值自动迁移"),
             UpdateItem(title: "灰色项说明统一", body: "写明「等什么功能开放」；更新记录分「新版本记录」（默认展开）与「旧版记录 11.x」（默认折叠）"),
         ]),
-        UpdateEntry(version: "2.0.0", date: "2026-11-20", group: "new", items: [
+        UpdateEntry(version: "2.0.0", date: "2026-11-20", group: "old", items: [
             UpdateItem(title: "设置整页", body: "设置变成三层页面（主页 → 集合二级页 → 单选页），所有条目来自一份注册表（tools/gen_settings.py 同时生成 iOS/安卓）；已把 1.8/1.9 接好线的 8 项（实况帧率/时长/保存方式/计时、变焦速度、超广角、长焦倍数、变焦倍率扩充）改成可用；前置镜像默认关"),
             UpdateItem(title: "面板「编辑」排序", body: "用 A 自己的 1.7.0 版（B 也做了份，未采用）"),
             UpdateItem(title: "界面风格（新设置）", body: "设置主页最上面「界面风格」= 毛玻璃 / 液态玻璃（默认液态玻璃）\n· 毛玻璃 = 系统模糊 + 高光描边\n· 液态玻璃 = iOS 26+ 用系统 UIGlassEffect，低版本用自绘折射（约 15 帧/秒取景缩成小图，小玻璃控件裁出背后区域用 CIGlassLozenge 折射 + 虚化提亮）"),
         ]),
-        UpdateEntry(version: "1.9.0", date: "2026-11-20", group: "new", items: [
+        UpdateEntry(version: "1.9.0", date: "2026-11-20", group: "old", items: [
             UpdateItem(title: "变焦速度", body: "设置里选 10× / 15× / 20× / 25× / 30×——转盘滑一屏对应 1× 到多少倍，档位越低越跟手（默认 30×）"),
             UpdateItem(title: "超广角", body: "关闭 / 0.6× / 0.5×；关闭后转盘最小 1×、不再切超广角；0.6× 时最小倍数 0.6"),
             UpdateItem(title: "长焦镜头倍数", body: "自动 / 2× / 2.5× / 3× / 4× / 5×；「自动」按镜头视场角算，手动选择变焦到该倍数时换长焦"),
             UpdateItem(title: "变焦倍率上限", body: "转盘刻度现在真能显示到 50× / 80× / 100×（以前封顶 30×）"),
             UpdateItem(title: "", body: "注册表 zoomSpeed / uwScale / teleScale 已改为 live"),
         ]),
-        UpdateEntry(version: "1.8.0", date: "2026-11-20", group: "new", items: [
+        UpdateEntry(version: "1.8.0", date: "2026-11-20", group: "old", items: [
             UpdateItem(title: "单摄实况设置接线", body: "只开一颗摄像头时，实况用「单摄」自己的四项设置——帧率（15/30/60）、时长（3/5/6/8 秒）、保存方式（只存实况 / 实况+静态照片）、计时显示；双摄仍用「双摄设置」那套，互不影响。iOS 实况帧率靠「隔帧取」实现；60 帧在 30 帧取景下等同 30"),
             UpdateItem(title: "变焦倍率上限", body: "设置里可选 30× / 50× / 80× / 100×（实际不超过手机自己最大值；改完重启相机生效）"),
             UpdateItem(title: "", body: "注册表 5 项（sLiveFps / sLiveDur / sLiveStill / sLiveTimer / zoomRange）已改为 live"),
         ]),
-        UpdateEntry(version: "1.7.0", date: "2026-11-20", group: "new", items: [
+        UpdateEntry(version: "1.7.0", date: "2026-11-20", group: "old", items: [
             UpdateItem(title: "液态按压效果", body: "所有圆形按钮和顶部规格胶囊——按下时一团光跟着手指走，按住拖动会朝手指方向拉伸（最多约 35%）并轻微跟随，松手弹簧回弹（iOS 26 系统玻璃由系统处理，不叠加）"),
             UpdateItem(title: "多功能面板「编辑」排序", body: "右上角齿轮换成「编辑」⇄「完成」；点编辑 → 面板展开、图标抖动；长按拖动排序，其它图标让位；点「完成」保存顺序（panelOrder），重进保持；编辑中点图标不触发功能"),
             UpdateItem(title: "", body: "变焦：iOS 单摄走系统虚拟多摄像头（1.6.0 已做）"),
             UpdateItem(title: "仍未做", body: "真正的液态玻璃折射、glassStyle 设置行、单摄实况设置接线、皮肤、调色细节"),
         ]),
-        UpdateEntry(version: "1.6.0", date: "2026-11-20", group: "new", items: [
+        UpdateEntry(version: "1.6.0", date: "2026-11-20", group: "old", items: [
             UpdateItem(title: "实况连拍卡死（重点修复）", body: "拍照合成 + 写文件挪到独立拍照队列，不再占着取景/实况的数据队列；连拍最多同时处理 2 张，再快会提示「上一张还在处理」而不是无限堆；实况行录满后显示「收尾中…」而不是停在 5.0/5.0"),
             UpdateItem(title: "变焦", body: "点「1×」一定回主摄（以前弹簧停在 0.998 被当成 <1）；加长焦镜头（iPhone 14 Pro = 3×，由视场角算出）；单摄后置改用系统虚拟多摄像头，镜头 0.5×/1×/3× 无缝切换不再转圈；双摄仍换镜头重配会有短暂转圈"),
             UpdateItem(title: "前置镜像按钮", body: "默认关（白色），点一下变黄并镜像；设置同步（键改 mirror2）"),
             UpdateItem(title: "录像点快门", body: "录像刚启动几百毫秒里点停止，现在算停止（静默取消），不再被当成「开始」"),
             UpdateItem(title: "倒计时震动", body: "设置里新增「倒计时震动」开关（默认开）；允许相机录音时仍震动"),
         ]),
-        UpdateEntry(version: "1.5.0", date: "2026-11-19", group: "new", items: [
+        UpdateEntry(version: "1.5.0", date: "2026-11-19", group: "old", items: [
             UpdateItem(title: "倒计时拍摄", body: "多功能面板「倒计时」点一下循环 关 → 3 秒 → 5 秒 → 10 秒；开着时顶部规格药丸末尾显示「⏱3s」\n· 点快门后画面中央大字倒数（每秒轻震一下），数到 0 自动拍（拍照 / 实况 / 开始录像都适用）\n· 倒数中再点一下快门 = 取消；正在录像时点快门是「停止」，不走倒计时；切到后台自动取消"),
             UpdateItem(title: "取景网格线", body: "（三分线）：设置里「取景网格线」开关（安卓早有，本版补齐）"),
             UpdateItem(title: "水平仪", body: "设置里「水平仪」开关。竖拿手机：中间一条线始终和地平线平行，歪在 0.8° 以内变黄；手机平放朝下拍：变成圆圈 + 小圆点，点进圈里并在约 1.5° 内变黄。歪超过 25° 只显示两端短线"),
             UpdateItem(title: "", body: "存储：timerSec / gridLines / level（UserDefaults 风格键）"),
             UpdateItem(title: "", body: "多功能面板「倒计时」已从灰色改为可用"),
         ]),
-        UpdateEntry(version: "1.4.0", date: "2026-11-19", group: "new", items: [
+        UpdateEntry(version: "1.4.0", date: "2026-11-19", group: "old", items: [
             UpdateItem(title: "闪光灯（拍照补光）", body: "多功能面板「闪光灯」点一下切换 关 → 自动 → 开；开着时顶部规格药丸末尾显示「⚡自动 / ⚡开」\n· 后置（包括双摄）：先开手电筒补光，等 0.45 秒让曝光适应，再拍，拍完熄灭\n· 前置单摄：屏幕补光（整屏变白 + 亮度拉满，0.35 秒）\n· 「自动」：自动曝光已把感光度拉得很高 / 快门很慢（= 暗处）才闪\n· 拍实况时闪光灯不起作用（提示一次），要补光用底栏的手电筒按钮（常亮手电筒，录像也用它）"),
         ]),
-        UpdateEntry(version: "1.3.0", date: "2026-11-19", group: "new", items: [
+        UpdateEntry(version: "1.3.0", date: "2026-11-19", group: "old", items: [
             UpdateItem(title: "新增画幅：16:9（铺满，默认）/ 4:3 / 1:1", body: "，竖屏取景。入口：顶部规格药丸 → 面板最后一行「画幅」"),
             UpdateItem(title: "", body: "取景框、拍照、录像、实况的成品尺寸都跟着画幅走；切换不重启摄像头（安卓）/ 重新配置一次（苹果，会转一下圈）"),
             UpdateItem(title: "", body: "「片门全开」开着时画幅固定 4:3（3:4 竖），此时改画幅会提示；录像 / 实况拍摄中不能改"),
         ]),
-        UpdateEntry(version: "1.2.0", date: "2026-11-19", group: "new", items: [
+        UpdateEntry(version: "1.2.0", date: "2026-11-19", group: "old", items: [
             UpdateItem(title: "实况编码器卡死自动重建", body: "（看门狗），结束实况不再阻塞队列"),
             UpdateItem(title: "实况带声音", body: "跟随「录像时录制声音」设置，AAC 编码"),
             UpdateItem(title: "小窗滑动帧率 30/60/120", body: "拖动时按所选帧率用 CADisplayLink 重画取景"),
             UpdateItem(title: "前置小窗卡顿", body: "前置摄像头单独一条处理队列，后置合成慢时前置帧不再被当成迟到帧丢掉"),
             UpdateItem(title: "AppLog / SettingsRegistry / SettingsData / SettingsStore", body: "日志收集器、设置注册表底层已合并"),
         ]),
-        UpdateEntry(version: "1.1.0", date: "2026-11-18", group: "new", items: [
+        UpdateEntry(version: "1.1.0", date: "2026-11-18", group: "old", items: [
             UpdateItem(title: "新增「单摄」", body: "用一颗摄像头出画面（后置 / 前置），拍照、录像、实况、调色盘、变焦、点按对焦 / 曝光都能用；不要求设备支持双摄"),
             UpdateItem(title: "新增「双摄」开关", body: "（点快门旁的多功能按键 → 功能面板第一行），默认关闭；开启时若设备不能同时开前后摄像头，自动退回单摄并提示「双摄不可使用」，原因写在功能面板里"),
             UpdateItem(title: "", body: "单摄时：底栏翻转按钮 = 切换前 / 后摄像头；布局、小窗形状按钮隐藏；前置没有手电筒；调色盘不再分后置 / 前置 / 同时"),
             UpdateItem(title: "", body: "上次开着双摄、这次启动开不了：自动退回单摄并提示"),
         ]),
-        UpdateEntry(version: "1.0.0", date: "2026-11-18", group: "new", items: [
+        UpdateEntry(version: "1.0.0", date: "2026-11-18", group: "old", items: [
             UpdateItem(title: "", body: "从 11.6.0 提取原生双摄系统，工程里没有任何网页 / WebView / 桥接代码"),
             UpdateItem(title: "", body: "打开 App 直接进入相机；左上角「返回」已去掉（没有上一级）"),
             UpdateItem(title: "", body: "新增：底部快门和翻转按钮之间的「多功能按键」→ 功能面板（更多设置 / 调色盘预设顺序 / 关于）"),
@@ -407,13 +410,6 @@ enum ContentData {
             UpdateItem(title: "切镜头不黑屏", body: "换镜头前先定住最后一帧，新镜头出画面后淡入，变焦途中不会去开摄像头，所以变焦本身保持流畅。开着调色盘时定格画面也带着调色，不会闪色。"),
             UpdateItem(title: "镜头校验放宽", body: "修复 iPhone 上因镜头编号写法不同，被误判成「没固定到长焦」而放弃长焦的问题。"),
             UpdateItem(title: "摄像头检测", body: "修正「主摄」数量；新增「预热记录」，方便看这台手机能不能同时开多颗镜头；「重新检测」会重新测试一次。"),
-        ]),
-        UpdateEntry(version: "3.3.0", date: "2026年10月22日", group: "old", items: [
-            UpdateItem(title: "相册调色盘（新）", body: "相机左下角新增按钮，选一张系统相册里的照片，用澄影真实的调色盘（13 个风格 + 调色盘落点 + 强度）调色，调好点右上角「保存到照片」。照片按原始比例显示，16:9、1:1 都可以。"),
-            UpdateItem(title: "倍率镜头切换", body: "「更多设置 → 变焦 → 倍率镜头切换」可选 ① 边变焦边切镜头（默认）、② 变焦完之后再缓慢切镜头（淡入淡出）、③ 原版（澄影 23 的变焦方式）。"),
-            UpdateItem(title: "长焦从 10× 起使用", body: "3×~10× 用主摄数码放大，少一次换镜头；点 30× 时先数码变焦过去，等动画结束再切长焦。换镜头时新画面叠在旧画面上淡入，没有硬切。"),
-            UpdateItem(title: "原相机拍 HEIC", body: "新增 16:9 / 1:1 尺寸和没有 HDR 增益图的较老机型（含 HEIF）的实验性适配；处理失败时会显示一行诊断信息。"),
-            UpdateItem(title: "相册里的「保存」", body: "改为黄色字，去掉下划线。"),
         ]),
         UpdateEntry(version: "3.2.0", date: "2026年10月21日", group: "old", items: [
             UpdateItem(title: "镜头预热（丝滑切换）", body: "超广角、主摄、长焦空闲时同时打开待命，变焦到倍数时瞬间换画面，不再有「重新打开摄像头」的黑屏和卡顿。手机不支持同时开多颗镜头时自动回到普通切换；可在「更多设置 → 变焦」里关闭。"),

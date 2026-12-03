@@ -5,7 +5,16 @@ import SwiftUI
 /// 只在 iOS 17 及以上播放；更低版本，或开了「减少动态效果」，直接用原来的切换。
 enum SettingsWave {
     /// 设置里的「波浪动效」：微模糊 4 pt；无模糊 0.01（管线不变，几乎不模糊）
-    static var blurRadius: Double { SettingsStore.get("waveBlur") == "clear" ? 0.01 : 4 }
+    static var blurRadius: Double { 0.01 }      // 苹果不再有「微模糊」：液态玻璃折射失效时就是无模糊
+
+    /// 设置选的是「液态玻璃折射」（苹果里它的值是 soft），并且系统够新（Xcode 26 编译 + iOS 26 运行）
+    static var glassOn: Bool {
+        guard SettingsStore.get("waveBlur") == "soft" else { return false }
+        #if compiler(>=6.2)
+        if #available(iOS 26.0, *) { return true }
+        #endif
+        return false
+    }
 
     static var canPlay: Bool {
         if #available(iOS 17.0, *) { return !UIAccessibility.isReduceMotionEnabled }
@@ -96,7 +105,10 @@ private struct SettingsWaveStage: View {
 /// 可以从外面控制的开关：翻转 = 播放；中途翻回去 = 从当前位置倒放
 @available(iOS 17.0, *)
 final class SettingsWaveModel: ObservableObject {
-    @Published var isRevealed: Bool
+    @Published var isRevealed: Bool {
+        didSet { onFlip?(isRevealed) }
+    }
+    var onFlip: ((Bool) -> Void)?                 // 玻璃罩的动画跟着它倒放
     let startRevealed: Bool
     init(startRevealed: Bool) {
         self.startRevealed = startRevealed
@@ -170,6 +182,11 @@ enum SettingsWaveRunner {
         hc.view.autoresizingMask = [.flexibleWidth, .flexibleHeight]
         host.view.addSubview(hc.view)
         hc.didMove(toParent: host)
+        if SettingsWave.glassOn {
+            if #available(iOS 26.0, *) {
+                SettingsGlassBubble.attach(host: host.view, source: source, model: model, forward: forward, duration: forward ? 3.62 : 2.5)
+            }
+        }
         return model
     }
 
@@ -235,3 +252,42 @@ enum SettingsWaveNav {
         }
     }
 }
+
+
+// 液态玻璃折射（系统 UIGlassEffect）：只有 Xcode 26 才编译这一段；更老的 Xcode 直接跳过，设置里的「液态玻璃折射」退回无模糊
+#if compiler(>=6.2)
+@available(iOS 26.0, *)
+enum SettingsGlassBubble {
+    /// 玻璃罩从光源长出来（前进）或收回光源（返回），跟着波浪一起运动；波浪结束后玻璃罩消失，下面是实时的画面
+    static func attach(host: UIView, source: CGRect, model: SettingsWaveModel, forward: Bool, duration: TimeInterval) {
+        let maxR = hypot(host.bounds.width, host.bounds.height)
+        let c = CGPoint(x: source.midX, y: source.midY)
+        func frame(_ r: CGFloat) -> CGRect { CGRect(x: c.x - r, y: c.y - r, width: 2 * r, height: 2 * r) }
+        let startR: CGFloat = forward ? 1 : maxR
+        let endR: CGFloat = forward ? maxR : 1
+        let glass = UIVisualEffectView(effect: UIGlassEffect())
+        glass.frame = frame(startR)
+        glass.layer.cornerRadius = startR
+        glass.clipsToBounds = true
+        glass.isUserInteractionEnabled = false
+        host.addSubview(glass)
+        let timing = UICubicTimingParameters(controlPoint1: CGPoint(x: 0.22, y: 1), controlPoint2: CGPoint(x: 0.36, y: 1))
+        let anim = UIViewPropertyAnimator(duration: duration, timingParameters: timing)
+        anim.addAnimations {
+            glass.frame = frame(endR)
+            glass.layer.cornerRadius = endR
+        }
+        anim.addCompletion { pos in
+            if pos != .current { glass.removeFromSuperview() }
+        }
+        model.onFlip = { revealed in
+            anim.isReversed = (revealed != forward)     // 开关翻到「终点状态」就正放，翻回去就倒放
+        }
+        anim.startAnimation()
+    }
+}
+#else
+enum SettingsGlassBubble {
+    static func attach(host: UIView, source: CGRect, model: SettingsWaveModel, forward: Bool, duration: TimeInterval) {}
+}
+#endif
