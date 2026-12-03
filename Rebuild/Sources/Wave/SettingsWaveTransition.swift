@@ -136,7 +136,6 @@ private struct SettingsWaveLiveStage: View {
 
 @available(iOS 17.0, *)
 enum SettingsWaveRunner {
-    /// 在 host 上播一次波浪；结束后移除覆盖层，再调用 completion
     /// 启动画面用的实时版（相机页启动时调用，不需要从外面控制）。
     /// onStageUp：舞台第一帧已把 content 画上屏时调用（撤掉真正的启动画面视图）。
     static func playLive(on host: UIViewController, content: UIImage, source: CGRect, onStageUp: @escaping () -> Void) {
@@ -174,6 +173,8 @@ enum SettingsWaveRunner {
         return model
     }
 
+    /// 在 host 上播一次波浪；结束后移除覆盖层，再调用 completion
+    /// 在 host 上播一次波浪；结束后移除覆盖层，再调用 completion（旧的截图版，设置页已不再使用）
     static func play(on host: UIViewController, content: UIImage, revealed: UIImage, forward: Bool, completion: @escaping () -> Void) {
         let size = host.view.bounds.size
         let src = SettingsWave.source(for: size)

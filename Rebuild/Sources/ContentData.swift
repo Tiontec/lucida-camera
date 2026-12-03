@@ -8,6 +8,12 @@ struct AboutSection { let heading: String; let paragraph: String }
 enum ContentData {
     /// 更新记录，新的在前（来源 updates.json）
     static let updates: [UpdateEntry] = [
+        UpdateEntry(version: "3.2.0", date: "2026-12-03", group: "new", items: [
+            UpdateItem(title: "多功能面板新增「滤镜影调」", body: "点开后是一排滤镜卡片——原画面、徕卡自然纪实、徕卡黑白、Kodak Portra 400、Fujifilm Classic Chrome、蔡司清透、CineStill 800T 电影夜景。点哪张就用哪张，取景框马上变化，选中的卡片有绿色描边，再点「原画面」就关掉。"),
+            UpdateItem(title: "拍照和录像都带滤镜", body: "预览、拍出来的照片、录下来的视频用的是同一套颜色运算，所见即所得。滤镜和调色盘（预设、色调、颜色、质感、颗粒）可以同时用，效果叠加在一起。"),
+            UpdateItem(title: "前后摄像头共用同一个滤镜，并且会记住", body: "下次打开还是上次选的那个。录制中不能更换滤镜，会提示「录制中无法使用滤镜」。"),
+            UpdateItem(title: "注意", body: "卡片上的缩略图是用一张固定的样张算出来的颜色效果，只用来参考；清晰度、颗粒、光晕这类效果只在真正的画面里才看得到。6 个滤镜均为模拟风格，并非官方滤镜或官方参数。"),
+        ]),
         UpdateEntry(version: "3.1.0", date: "2026-12-03", group: "new", items: [
             UpdateItem(title: "设置 ⇄ 故障报告的波浪改成实时版", body: "进入故障报告时，页面直接放好，波浪扫过的地方露出真实的故障报告页；返回时波浪收回，露出设置页。两个方向都是边播边能点。"),
             UpdateItem(title: "中途返回更顺", body: "进入的波浪还没播完就按返回，会从当前位置直接倒放回设置，不再直接跳回拍摄界面。"),

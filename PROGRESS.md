@@ -1,5 +1,15 @@
 # 进度记录（澄影重构版）—— 每次交付更新
 
+## 3.2.0（本版）· 功能面板第一批（只做滤镜影调）
+| 项目 | 状态 | 说明 |
+|---|---|---|
+| 滤镜影调（两端） | 已做，待真机确认 | 7 项，数值来自网页版 FILTERS；并进 GradeState 的滤镜层参数，预览 / 拍照 / 录像共用；iOS 在 FilterData.swift + FilterSheetViewController.swift，安卓在 FilterState.java + DualFilterSheet.java |
+| 两端对照脚本 | 已做 | `tools/release.py cross <另一端>` 比对滤镜表、面板按钮 id / 顺序 / 状态、版本名 |
+| 打包流程合一 | 已做 | `tools/release.py all <另一端>`；说明 `GITHUB_PUSH.md` |
+| 另外 6 个占位按钮 | 没动 | 仍是「即将推出」 |
+
+> 下面是更早的记录（保留）。
+
 > 用途：记住做了什么、还差什么。每次发包都更新这份文件，下次对话以它为准。
 
 ## 版本记录

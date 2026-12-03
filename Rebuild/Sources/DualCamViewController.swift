@@ -178,8 +178,6 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         let iw = islandView.widthAnchor.constraint(equalToConstant: 126)
         islandWidthC = iw
         NSLayoutConstraint.activate([
-            islandView.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
-            islandView.topAnchor.constraint(equalTo: stage.topAnchor, constant: 10),     // 取景框里面的上方
             islandView.heightAnchor.constraint(equalToConstant: 37), iw,
             islandLabel.centerXAnchor.constraint(equalTo: islandView.centerXAnchor),
             islandLabel.centerYAnchor.constraint(equalTo: islandView.centerYAnchor),
@@ -353,6 +351,11 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         stage.layer.addSublayer(engine.previewLayer)
         GlassRefractHub.shared.stage = stage
         view.addSubview(stage)
+        // 灵动岛贴在取景框上方：必须等取景框加入视图之后才能激活（否则启动即崩溃）
+        NSLayoutConstraint.activate([
+            islandView.centerXAnchor.constraint(equalTo: stage.centerXAnchor),
+            islandView.topAnchor.constraint(equalTo: stage.topAnchor, constant: 10),     // 取景框里面的上方
+        ])
         let pan = UIPanGestureRecognizer(target: self, action: #selector(panStage(_:))); pan.delegate = self
         let tap = UITapGestureRecognizer(target: self, action: #selector(tapStage(_:)))
         let dbl = UITapGestureRecognizer(target: self, action: #selector(doubleTapStage(_:))); dbl.numberOfTapsRequired = 2
@@ -549,7 +552,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
     }
     private func syncButtons() {
         btnLive.active = st.liveOn; btnLive.isEnabled = mode == .photo; btnLive.alpha = mode == .photo ? 1 : 0.4
-        btnPalette.active = !(st.gradeBack.isNeutral && st.gradeFront.isNeutral) || paletteOpen
+        btnPalette.active = !(st.gradeBack.isPaletteNeutral && st.gradeFront.isPaletteNeutral) || paletteOpen
         updatePaletteGlyph()
         btnTorch.active = torchOn; btnMirror.active = st.mirror
         btnLayout.setSymbol(engine.layout.style == .pip ? "rectangle.split.1x2" : "pip", size: 34)
@@ -763,6 +766,7 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
         v.onToggleDual = { [weak self] on, done in self?.setDual(on, done) }
         v.onOpenPalette = { [weak self] in self?.setPalette(true) }
         v.onOpenRatio = { [weak self] in self?.setSpecPanel(true) }
+        v.onOpenFilter = { [weak self] in self?.openFilter() }
         v.timerSec = st.timerSec
         v.onCycleTimer = { [weak self] in
             guard let self = self else { return 0 }
@@ -778,6 +782,16 @@ final class DualCamViewController: UIViewController, UIGestureRecognizerDelegate
             self.syncSpecPill()
             return self.st.flashMode
         }
+        v.modalPresentationStyle = .overFullScreen
+        present(v, animated: false)
+    }
+
+    /// 滤镜影调卡片：选中的滤镜并进调色（GradeState），预览 / 拍照 / 录像一起生效；录制中不让改
+    private func openFilter() {
+        guard !engine.isRecording, !recUI else { say("录制中无法使用滤镜", 3); return }
+        let v = FilterSheetViewController()
+        v.onPick = { [weak self] i in self?.say(i == 0 ? "已关闭滤镜" : "滤镜：" + FilterStore.items[i].name) }
+        v.isBusy = { [weak self] in self?.engine.isRecording ?? false }
         v.modalPresentationStyle = .overFullScreen
         present(v, animated: false)
     }
